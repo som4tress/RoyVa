@@ -77,14 +77,14 @@ def do_research(job, cfg, caps):
 
 class ListSource:
     """The shots of a finished director stage, read from the job folder."""
-    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]
+    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]; self.portraits = self.d.get("portraits", [])
     def first(self): return bool(self.d["items"])
     def items(self): yield from enumerate(self.d["items"], 1)
 
 
 class FeedSource:
     """The shots of a director that is still writing: each arrives (put) as soon as it is final, so pictures can be drawn while the next shot is being written. Messages: ("style", line), ("shot", item), ("end",), ("error", text)."""
-    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None
+    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []
     def put(self, msg): self.q.put(msg)
     def _take(self):
         msg = self.q.get()
@@ -95,6 +95,7 @@ class FeedSource:
         while True:
             msg = self._take()
             if msg[0] == "style": self.style = msg[1]
+            elif msg[0] == "portraits": self.portraits = msg[1]
             elif msg[0] == "shot": self._first = msg[1]; return True
             elif msg[0] == "end": return False
     def items(self):
@@ -129,11 +130,18 @@ def _images(job, cfg, caps, source):
     if local: local_sd.preflight(cfg["local"])
     else: comfy.preflight(base, cfg["comfy"]); comfy.wait_until_free(base, log=job.log)
     (job.dir / "images").mkdir(exist_ok=True); ver = cfg["verify"]; report = {}; render = 0.0
-    ref_names = None
+    ref_names = None; portraits = sorted(getattr(source, "portraits", None) or [], key=lambda p: p["number"])
+    if portraits:                                                       # subjects without a photo: drawn once, plain, before any shot; they are then the reference for every picture that shows them
+        (job.dir / "portraits").mkdir(exist_ok=True)
+        for p in portraits:
+            prompt = ", ".join(part for part in (p["prompt"], cfg["policy"].get("image_text")) if part); seed = int(fingerprint([job.id, "portrait", p["number"]]), 16) % 2**31
+            png, secs = comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed); render += secs
+            (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
     for i, x in source.items():
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
             if local or comfy.backend(cfg["comfy"]) != "qwen-image-21": raise comfy.ComfyError("reference photos need the qwen-image-21 picture backend on the 3090")
-            ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate(job.reference_paths(), 1)]; job.log(f"  reference photo(s) uploaded for the main character: {len(ref_names)}")
+            ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate(job.reference_paths() + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
+            job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
         cur, tries = x["image_prompt"], []
         for attempt in range(1 + (ver["retries"] if ver["enabled"] else 0)):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
@@ -257,6 +265,13 @@ def _stages(job, cfg, caps, req, llm_id, stop_after):
     job.run_stage("result", dict(base, v=1, items=it), lambda: result(job, cfg, caps), ["result.json"])
 
 
+def _voice_inputs(cfg, sb):
+    """What the voice stage depends on: the lines and the voice settings, and, only when several narrators speak, who says which line with which reference recording and delivery (so a changed cast of voices re-runs it)."""
+    vin = dict(v=VIDEO_V["voice"], narration=[s.get("narration", "") for s in sb["shots"]], voice=cfg["voice"])
+    if any(s.get("speaker") for s in sb["shots"]): vin["voices"] = [(s.get("speaker"), s.get("voice_ref"), s.get("exaggeration"), s.get("cfg_weight")) for s in sb["shots"]]
+    return vin
+
+
 def _video_stages(job, cfg, caps, req, llm_id, stop_after):
     """storyboard -> (voice on this machine's CPU, in a thread) || (clips on the 3090) -> video. Each stage is resumable by input fingerprint like the image stages."""
     base = {"llm": llm_id}; imgs = job.state["stages"]["images"]["fp"]; vd = video.vdir(job)
@@ -264,7 +279,7 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
                   lambda: video.storyboard(job, cfg, caps), ["video/storyboard.json"])
     if stop_after == "storyboard": return
     sb = job.read("video/storyboard.json"); ids = [s["i"] for s in sb["shots"]]; narrated = sb.get("narrated", True)
-    vin = dict(v=VIDEO_V["voice"], narration=[s.get("narration", "") for s in sb["shots"]], voice=cfg["voice"])
+    vin = _voice_inputs(cfg, sb)
     cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"])
     with ThreadPoolExecutor(1) as ex:
         fv = ex.submit(job.run_stage, "voice", vin, lambda: video.voice(job, cfg, caps), [f"video/say{i}.wav" for i in ids]) if narrated else None       # a silent video has no voice stage

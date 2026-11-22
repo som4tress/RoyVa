@@ -1,0 +1,169 @@
+"""A subject without a photo (a person, an animal, a car) is drawn ONCE as a neutral portrait, and that portrait is the reference for every later picture that shows it: the same path that carries a user's photos.
+A user's own photos must keep working exactly as before (see test_reference_photo and test_baseline_single_voice); portraits only ever get the numbers after the user's photos."""
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from img_video import comfy, config, director, guard, llm, pipeline
+from img_video.jobs import Job
+from test_director_cast import CAPS, CFG, ONE, TWO, make_fake
+from test_reference_photo import COUPLE, photo
+
+PORTRAIT_CLAUSE = "Only the subjects come from the references."
+
+
+def cfg_with(**pipeline_over):
+    c = copy.deepcopy(CFG); c["pipeline"] = {**(c.get("pipeline") or {}), "subject_portraits": True, **pipeline_over}; return c
+
+
+def direct(characters, shot_chars, cfg=None, photos=None, llm_fn=None, count=None):
+    cfg = cfg or cfg_with(subject_portraits=True)                  # test_director_cast pins the old text-only path with the switch off; these tests are about it being on
+    """Runs the director; returns (direction, items, the messages it fed to the picture stage)."""
+    msgs = []
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", llm_fn or make_fake(characters, shot_chars)), \
+         mock.patch.object(llm, "ask_about_image", side_effect=list(photos or [])):
+        (Path(d) / "jobs").mkdir(); job = Job.create(Path(d) / "jobs", {"query": "q", "count": len(shot_chars), "aspect": "16:9", "video": True})
+        if photos: job.add_references([photo(d, f"p{k}.jpg") for k in range(1, len(photos) + 1)])
+        job.write("plan.json", {"count": len(shot_chars), "needs_web": False, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
+        director.direct(job, cfg, CAPS, feed=msgs.append); return job.read("direction.json"), job.read("items.json"), msgs
+
+
+def neutral_scenes(fake):
+    """The shared fake writer names Harry in every scene, which the rule 'a character shown in the scene is in the shot' (test_scene_mentions) rightly acts on; tests about which shots carry which portrait use scenes that name nobody."""
+    def wrapped(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+        if "ONE shot" in system:
+            o = {"rules_applied": "r", "scene": {"subject": "Two figures stand in a torch-lit corridor", "setting": "stone corridor, low angle", "colors": "warm orange, deep blue"}, "caption": "cap", "motion": "pan", "narration": "line"}
+            err = check(o) if check else None; assert err is None, err; return o
+        return fake(c, system, user, temperature, max_tokens, check, attempts)
+    return wrapped
+
+
+class PortraitSelection(unittest.TestCase):
+    def test_a_recurring_subject_gets_a_portrait_and_every_shot_with_them_uses_it(self):
+        dr, it, msgs = direct(ONE, [["harry"], ["harry"], ["harry"]])
+        self.assertEqual([m[0] for m in msgs][:2], ["portraits", "style"])                             # known before the first shot, so the picture stage can draw them first
+        spec = msgs[0][1]; self.assertEqual(len(spec), 1); self.assertEqual((spec[0]["number"], spec[0]["id"], spec[0]["name"]), (1, "harry", "Harry"))
+        self.assertEqual(it["portraits"], spec); self.assertTrue(all(x["refs"] == [1] for x in it["items"]))
+        c = dr["cast"][0]; self.assertTrue(c["portrait"] and c["photo"]); self.assertEqual(c["photos"], [1])
+
+    def test_the_portrait_prompt_is_the_subjects_words_on_a_plain_background_in_the_videos_look(self):
+        _, it, _ = direct(ONE, [["harry"], ["harry"]]); p = it["portraits"][0]["prompt"]
+        self.assertTrue(p.startswith("Harry: ") and "plain" in p.lower() and "facing the camera" in p and "anime" in p); self.assertLessEqual(len(p), CFG["limits"]["image_prompt_chars"])
+
+    def test_the_picture_prompts_name_the_reference_and_say_what_comes_from_it(self):
+        _, it, _ = direct(ONE, [["harry"], ["harry"]]); p = it["items"][0]["image_prompt"]
+        self.assertIn("Harry (reference image 1)", p); self.assertIn(PORTRAIT_CLAUSE, p)
+
+    def test_two_subjects_get_numbers_in_order_and_a_shot_with_both_sends_both(self):
+        dr, it, msgs = direct(TWO, [["harry"], ["harry", "ginny"], ["ginny"]], llm_fn=neutral_scenes(make_fake(TWO, [["harry"], ["harry", "ginny"], ["ginny"]])))
+        self.assertEqual([(x["number"], x["id"]) for x in msgs[0][1]], [(1, "harry"), (2, "ginny")]); self.assertEqual([x["refs"] for x in it["items"]], [[1], [1, 2], [2]])
+
+    def test_a_subject_that_appears_once_gets_no_portrait(self):
+        dr, it, msgs = direct(TWO, [["harry"], ["harry"], ["harry", "ginny"]])
+        self.assertEqual([x["id"] for x in msgs[0][1]], ["harry"]); self.assertNotIn("portrait", next(c for c in dr["cast"] if c["id"] == "ginny"))
+
+    def test_the_most_used_subjects_win_when_there_are_more_than_the_cap(self):
+        chars = [{"id": f"c{i}", "name": f"C{i}", "origin": "invented", "role": "r", "main": i == 0} for i in range(6)]
+        shots = [[f"c{i}" for i in range(6)], [f"c{i}" for i in range(6)], ["c0", "c1"]]
+        _, it, msgs = direct(chars, shots, cfg_with(max_portraits=3), llm_fn=make_fake(chars, shots, appearance={f"c{i}": f"look {i}" for i in range(6)}))
+        self.assertEqual([x["id"] for x in msgs[0][1]], ["c0", "c1", "c2"])
+
+    def test_the_switch_turns_it_all_off_and_leaves_the_old_output(self):
+        dr, it, msgs = direct(ONE, [["harry"], ["harry"]], cfg_with(subject_portraits=False))
+        self.assertNotIn("portraits", it); self.assertEqual([m[0] for m in msgs][:1], ["style"]); self.assertTrue(all("refs" not in x and "reference image" not in x["image_prompt"] for x in it["items"]))
+        self.assertFalse(any(c.get("portrait") for c in dr["cast"]))
+
+    def test_no_cast_no_portraits_and_the_local_backend_gets_none(self):
+        _, it, msgs = direct([], [[], []]); self.assertNotIn("portraits", it)
+        local = copy.deepcopy(CFG); local["image"] = dict(local["image"], backend="qwen-image-local")
+        _, it, _ = direct(ONE, [["harry"], ["harry"]], local); self.assertNotIn("portraits", it)
+
+
+class UserPhotosKeepTheirPath(unittest.TestCase):
+    CHARS = [{"id": "hus", "name": "Husband", "origin": "named", "role": "lead", "main": True, "in": ["1.1"]}, {"id": "wait", "name": "Waiter", "origin": "invented", "role": "waiter"}]
+
+    def test_portraits_are_numbered_after_the_users_photos_and_the_person_in_the_photo_gets_none(self):
+        dr, it, msgs = direct(self.CHARS, [["hus", "wait"], ["hus", "wait"], ["hus"]], photos=[COUPLE])
+        self.assertEqual([(x["number"], x["id"]) for x in msgs[0][1]], [(2, "wait")])              # photo 1 is the user's; the portrait is 2
+        hus = next(c for c in dr["cast"] if c["id"] == "hus"); self.assertEqual((hus["photo"], hus["photos"]), (True, [1])); self.assertNotIn("portrait", hus)
+        self.assertEqual([sorted(x["refs"]) for x in it["items"]], [[1, 2], [1, 2], [1]])                    # which of the two goes first is the existing greedy choice
+
+    def test_without_portraits_the_photo_job_output_is_exactly_what_it_was(self):
+        off = direct(self.CHARS, [["hus", "wait"], ["hus", "wait"], ["hus"]], cfg_with(subject_portraits=False), photos=[COUPLE])
+        self.assertTrue(all(x["refs"] == [1] for x in off[1]["items"][:3])); self.assertNotIn("portraits", off[1])              # exactly the photo-only references of before
+
+    def test_the_clause_for_photo_people_is_unchanged_and_portraits_have_their_own(self):
+        person = {"id": "a", "name": "A", "photo": True, "photos": [1], "kind": "person"}; port = {"id": "p", "name": "P", "photo": True, "photos": [2], "portrait": True}
+        self.assertEqual(director.ref_clause([person], ["a"]), director.REF_CLAUSE); self.assertEqual(director.ref_clause([person, port], ["a", "p"]), PORTRAIT_CLAUSE); self.assertEqual(director.ref_clause([port], ["p"]), PORTRAIT_CLAUSE)
+
+
+class PictureStage(unittest.TestCase):
+    def run_images(self, items, portraits, user_photos=0, fail_on=None):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "jobs").mkdir(); job = Job.create(Path(d) / "jobs", {"query": "q", "count": len(items), "aspect": "1:1"})
+            if user_photos: job.add_references([photo(d, f"u{k}.jpg") for k in range(user_photos)])
+            job.write("plan.json", {"count": len(items), "needs_web": False, "research_questions": [], "tone": "t"})
+            calls, uploads = [], []
+            def gen(base, c, prompt, w, h, seed, **kw):
+                calls.append((prompt, kw))
+                if fail_on and fail_on in prompt: raise comfy.ComfyError("boom")
+                return b"PNG-" + str(len(calls)).encode(), 0.1
+            src = type("S", (), {"style": "STYLE", "portraits": portraits, "items": lambda self: enumerate(items, 1)})()
+            with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "generate_image", side_effect=gen), \
+                 mock.patch.object(comfy, "upload", side_effect=lambda base, data, name: uploads.append((name, data)) or name):
+                try: pipeline._images(job, CFG, CAPS, src); err = None
+                except Exception as e: err = e                                                          # noqa: BLE001
+                pd = job.dir / "portraits"; files = {p.name: p.read_bytes() for p in pd.iterdir()} if pd.exists() else None
+                return calls, uploads, files, err
+
+    PORT = [{"number": 1, "id": "m", "name": "Maya", "prompt": "Maya: tall, red coat. Plain studio background"}]
+
+    def test_the_portrait_is_drawn_first_without_references_then_uploaded_and_sent_with_the_shots_that_show_it(self):
+        items = [{"topic": "a", "caption": "c", "image_prompt": "s1", "refs": [1]}, {"topic": "b", "caption": "c", "image_prompt": "s2"}, {"topic": "c", "caption": "c", "image_prompt": "s3", "refs": [1]}]
+        calls, uploads, files, err = self.run_images(items, self.PORT); self.assertIsNone(err)
+        self.assertTrue(calls[0][0].startswith("Maya: tall, red coat")); self.assertEqual(calls[0][1], {})                            # first, plain text-to-image
+        self.assertEqual(list(files), ["1.png"]); self.assertEqual(len(uploads), 1); self.assertEqual(uploads[0][1], files["1.png"])
+        self.assertEqual([c[1].get("refs") for c in calls[1:]], [[uploads[0][0]], None, [uploads[0][0]]])
+
+    def test_the_users_photos_come_first_in_the_upload_order_so_the_numbers_still_match(self):
+        items = [{"topic": "a", "caption": "c", "image_prompt": "s1", "refs": [1, 2]}]
+        calls, uploads, files, err = self.run_images(items, [dict(self.PORT[0], number=2)], user_photos=1); self.assertIsNone(err)
+        self.assertEqual(len(uploads), 2); self.assertTrue(uploads[0][0].endswith(".jpg") and uploads[0][0].startswith("ref_")); self.assertEqual(uploads[1][1], files["2.png"])
+        self.assertEqual(calls[-1][1]["refs"], [uploads[0][0], uploads[1][0]])
+
+    def test_a_source_without_portraits_behaves_as_before(self):
+        calls, uploads, files, err = self.run_images([{"topic": "a", "caption": "c", "image_prompt": "s1"}], []); self.assertEqual((uploads, [c[1] for c in calls], err, files), ([], [{}], None, None))
+
+    def test_a_failed_portrait_stops_the_job_instead_of_drawing_pictures_that_cite_a_missing_reference(self):
+        calls, uploads, files, err = self.run_images([{"topic": "a", "caption": "c", "image_prompt": "s1", "refs": [1]}], self.PORT, fail_on="Maya")
+        self.assertIsInstance(err, comfy.ComfyError); self.assertEqual(len(calls), 1)
+
+
+class Sources(unittest.TestCase):
+    def test_the_feed_source_keeps_the_portraits_and_the_list_source_reads_them(self):
+        s = pipeline.FeedSource(); s.put(("portraits", [{"number": 1}])); s.put(("style", "ST")); s.put(("shot", {"topic": "t"})); self.assertTrue(s.first()); self.assertEqual((s.portraits, s.style), ([{"number": 1}], "ST"))
+        self.assertEqual(pipeline.FeedSource().portraits, [])
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 1, "aspect": "1:1"}); job.write("items.json", {"items": [{"topic": "t"}], "portraits": [{"number": 1}]}); job.write("direction.json", {"style_line": "S"})
+            self.assertEqual(pipeline.ListSource(job).portraits, [{"number": 1}])
+            job.write("items.json", {"items": [{"topic": "t"}]}); self.assertEqual(pipeline.ListSource(job).portraits, [])
+
+
+class Defaults(unittest.TestCase):
+    def test_the_shipped_config_has_portraits_on_with_a_cap(self):
+        cfg, _ = config.load(); self.assertIs(cfg["pipeline"]["subject_portraits"], True); self.assertEqual(cfg["pipeline"]["max_portraits"], 4)
+
+
+class VoiceStageFingerprint(unittest.TestCase):
+    def test_a_storyboard_without_speakers_has_the_old_input_and_speakers_change_it(self):
+        sb = {"shots": [{"i": 1, "narration": "a"}, {"i": 2, "narration": "b"}]}
+        self.assertEqual(pipeline._voice_inputs(CFG, sb), dict(v=pipeline.VIDEO_V["voice"], narration=["a", "b"], voice=CFG["voice"]))
+        two = {"shots": [{"i": 1, "narration": "a", "speaker": "x", "voice_ref": "/r/f.wav", "exaggeration": 0.4, "cfg_weight": 0.5}, {"i": 2, "narration": "b", "speaker": "y", "voice_ref": "/r/m.wav", "exaggeration": 0.4, "cfg_weight": 0.5}]}
+        swapped = {"shots": [dict(two["shots"][0], speaker="y", voice_ref="/r/m.wav"), dict(two["shots"][1], speaker="x", voice_ref="/r/f.wav")]}
+        self.assertNotEqual(pipeline._voice_inputs(CFG, two), pipeline._voice_inputs(CFG, swapped)); self.assertNotEqual(pipeline._voice_inputs(CFG, two), pipeline._voice_inputs(CFG, sb))
+
+
+if __name__ == "__main__":
+    unittest.main()

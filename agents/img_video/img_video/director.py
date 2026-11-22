@@ -5,11 +5,12 @@ normal call that writes its reasoning into JSON the next step reads:
   3 shots    : one call per shot (each sees the earlier shots): which rules apply, a scene spec, caption, motion and narration.
   4 compile  : plain code turns the specs into image prompts, the style line and the video storyboard.
 One plan feeds both the pictures and the video; nothing here is specific to a topic. Output: direction.json (the plan), items.json (pictures + captions), and video/storyboard.json."""
+import collections
 import json
 import re
 import time
 
-from . import llm, research, video, voices
+from . import comfy, llm, research, video, voices
 from . import progress
 from .guard import cut as _cut
 from . import compose
@@ -39,6 +40,7 @@ SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) m
 
 
 REF_CLAUSE = "Only the people come from the references."      # short on purpose: the photos give the people, never the scene
+PORTRAIT_CLAUSE = "Only the subjects come from the references."           # for a subject drawn once as a portrait (not a user's photo)
 REF_TAG = " (right in reference image 1)"                          # the longest tag after a photo person's name in a picture prompt
 
 
@@ -46,9 +48,31 @@ def ref_clause(cast, ids):
     """The short sentence that says what the reference photos give: "Only the people come from the references." when every one of them is a person (as always); otherwise it names what they are ("Only the car comes from the references.")."""
     by_id = {c["id"]: c for c in cast}; kinds = [by_id[i] for i in ids if i in by_id and by_id[i].get("photo") and by_id[i].get("photos")]
     if not kinds: return ""
+    if any(c.get("portrait") for c in kinds): return PORTRAIT_CLAUSE
     if all(c.get("kind", "person") == "person" for c in kinds): return REF_CLAUSE
     nouns = list(dict.fromkeys(("people" if c.get("kind", "person") == "person" else (c.get("what") or c["name"]).lower()) for c in kinds))
     return "Only the " + " and ".join(nouns) + (" comes" if len(nouns) == 1 and nouns[0] != "people" else " come") + " from the references."
+
+
+def portrait_subjects(cfg, req, an, dec, n):
+    """Subjects that have no photo and recur (two or more shots) are drawn ONCE as a neutral portrait, and every later picture that shows them gets that portrait as its reference, through the same path as a user's photos:
+    the cast entry is marked like a photo subject (photo, photos = [its number], portrait) and the numbers continue after the user's photos. Returns the portraits to draw, [{number, id, name, prompt}]; [] when switched off
+    ([pipeline] subject_portraits), when pictures are not drawn by the qwen-image-21 backend on the 3090, or when nobody recurs. A user's photo people are never touched."""
+    pc = cfg.get("pipeline") or {}
+    if not pc.get("subject_portraits", True) or cfg["image"]["backend"] != "comfy" or comfy.backend(cfg["comfy"]) != "qwen-image-21": return []
+    uses = collections.Counter(i for sh in an.get("shot_list", [])[:n] for i in (sh.get("characters") or []))
+    cand = [c for c in dec.get("cast") or [] if not c.get("photo") and uses[c["id"]] >= 2 and c.get("appearance")]
+    cand = sorted(cand, key=lambda c: -uses[c["id"]])[:max(0, int(pc.get("max_portraits", 4)))]
+    out, first = [], len(req.get("references") or []) + 1
+    for k, c in enumerate(cand, first):
+        c.update(photo=True, photos=[k], pointers={k: ""}, looks={k: c["appearance"]}, portrait=True)
+        out.append({"number": k, "id": c["id"], "name": c["name"], "prompt": portrait_prompt(c, dec["style"].get("look", ""))})
+    return out
+
+
+def portrait_prompt(c, look=""):
+    """The subject's own words (the same ones every shot uses) on a plain background, facing the camera, in the video's look: nothing of a scene that could leak into later pictures."""
+    return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, facing the camera, upper body, soft even light" + (f", {look.strip().rstrip('.')}" if look and look.strip() else "")
 
 
 def ref_label(name, number, pointer=""):
@@ -458,6 +482,17 @@ def prompt_budget(cfg, dec):
     return {"cap": cfg["limits"]["image_prompt_chars"], "style_chars": style, "clause_chars": len(clause), "scene_cap": scene_cap, "limits": field_limits(scene_cap, _weights(cfg))}
 
 
+def mentioned(cast, ids, text):
+    """The cast members the scene text names (their name, or a first name used alone when no other member shares it) who are not in `ids`: a character shown in a picture must be in the shot so that their description and reference picture come with it."""
+    out, text = [], str(text or ""); tw = compose.words(text)
+    firsts = collections.Counter((re.findall(r"[A-Za-z']+", re.sub(r"^\s*the\s+", "", c["name"], flags=re.I)) or [""])[0].lower() for c in cast)
+    for c in cast:
+        if c["id"] in ids: continue
+        nw = compose.words(c["name"]); toks = re.findall(r"[A-Za-z']+", re.sub(r"^\s*the\s+", "", c["name"], flags=re.I)); first = toks[0] if toks else ""
+        if (nw and nw <= tw) or (len(toks) >= 2 and len(first) >= 3 and first[0].isupper() and firsts[first.lower()] == 1 and re.search(rf"\b{re.escape(first)}\b", text)): out.append(c["id"])
+    return out
+
+
 def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
     budget = video.narration_budget(caps); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
@@ -471,23 +506,28 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
     for k, sh in enumerate(an["shot_list"][:n], 1):
         t_shot = time.time()
         ids = [i for i in sh.get("characters", []) if i in names]
-        order, labels = select_refs(cast, ids, k, int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2)))       # the photos of the people in THIS picture: as few as cover them
-        cap_chars = cfg["limits"]["image_prompt_chars"]; clause_len = len(cfg["policy"].get("image_text", "")); clause_ref = ref_clause(cast, ids) if labels else ""
-        people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]       # a subject's words are decided once for the video: every shot says the same
-        line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
-        if ids:                                                        # the people's words take what they need first, then the scene; the style (all but its look) gives way before either
-            need = len(line) + (len(clause_ref) + 1 if clause_ref else 0)
-            scene_cap_k = max(SCENE_MIN, cap_chars - (2 + clause_len if clause_len else 0) - need - min(len(dec["style"].get("look", "")), STYLE_MIN) - 4)
-        else: scene_cap_k = scene_cap
-        lim_k = field_limits(scene_cap_k, _weights(cfg))
-        lim_txt = ", ".join(f"{k2} {v}" for k2, v in lim_k.items())
-        prev = "\n".join(f"  {j}. {x['topic']}" + (f" [{', '.join(names.get(i, i) for i in x['characters'])}]" if x.get("characters") else "") + f": {x['scene']['subject']}" + (f" | narration{' by ' + x['speaker'] if x.get('speaker') else ''}: {x['narration']}" if x.get('narration') else "") for j, x in enumerate(out, 1)) or "  (this is the first shot)"
-        who = (f"Characters in this shot: {', '.join(names[i] for i in ids)}. Their looks are added to the picture description automatically, so refer to them by name only and say what each one does, where they stand and which way they face (keep their places consistent with the previous shot); never describe their faces or clothes again. " if ids
-               else ("No character is visible in this shot. " if cast else ""))
-        o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
-            f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}"
-            f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
-                f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "") + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers))
+        for pass_ in (1, 2):                                           # a second pass only when the scene shows a cast member the shot did not list: they come with their description and reference, or the picture model invents them
+            order, labels = select_refs(cast, ids, k, int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2)))       # the photos of the people in THIS picture: as few as cover them
+            cap_chars = cfg["limits"]["image_prompt_chars"]; clause_len = len(cfg["policy"].get("image_text", "")); clause_ref = ref_clause(cast, ids) if labels else ""
+            people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]       # a subject's words are decided once for the video: every shot says the same
+            line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
+            if ids:                                                        # the people's words take what they need first, then the scene; the style (all but its look) gives way before either
+                need = len(line) + (len(clause_ref) + 1 if clause_ref else 0)
+                scene_cap_k = max(SCENE_MIN, cap_chars - (2 + clause_len if clause_len else 0) - need - min(len(dec["style"].get("look", "")), STYLE_MIN) - 4)
+            else: scene_cap_k = scene_cap
+            lim_k = field_limits(scene_cap_k, _weights(cfg))
+            lim_txt = ", ".join(f"{k2} {v}" for k2, v in lim_k.items())
+            prev = "\n".join(f"  {j}. {x['topic']}" + (f" [{', '.join(names.get(i, i) for i in x['characters'])}]" if x.get("characters") else "") + f": {x['scene']['subject']}" + (f" | narration{' by ' + x['speaker'] if x.get('speaker') else ''}: {x['narration']}" if x.get('narration') else "") for j, x in enumerate(out, 1)) or "  (this is the first shot)"
+            who = (f"Characters in this shot: {', '.join(names[i] for i in ids)}. Their looks are added to the picture description automatically, so refer to them by name only and say what each one does, where they stand and which way they face (keep their places consistent with the previous shot); never describe their faces or clothes again. " if ids
+                   else ("No character is visible in this shot. " if cast else ""))
+            o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
+                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}"
+                f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
+                    f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "") + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers))
+            extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
+            if not extra: break
+            ids = ids + extra
+            if log: log(f"  shot {k}: the scene also shows {', '.join(names[i] for i in extra)}: written again with them in the shot")
         raw, info = dict(o["scene"]), {}
         o["scene"] = fit_scene(cfg, o["scene"], lim_k, scene_cap_k, (lambda m, k=k: log(f"  shot {k}: {m.strip()}")) if log else None, info)
         composed = None
@@ -531,6 +571,10 @@ def _direct(job, cfg, caps, feed):
     job.log(f"  analyzed: {an['kind']}, {len(an['rules'])} rules, {len(an['open_details'])} open details, " + (f"cast: {', '.join(c['name'] + ' (' + c['origin'] + ')' for c in an['characters'])}" if an["characters"] else "no characters"))
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
+    portraits = portrait_subjects(cfg, req, an, dec, n)
+    if portraits:
+        job.log("  portraits to draw first (the reference for every picture that shows them): " + ", ".join(f"{x['name']} (reference image {x['number']})" for x in portraits))
+        if feed: feed(("portraits", portraits))
     if feed: feed(("style", style_line(dec["style"])))
     sh = shots(cfg, caps, req, p, an, dec, res, n, sat, job.log, feed); job.log(f"  wrote {len(sh)} shot specs (shot calls averaged {sum(x['secs'] for x in sh) / max(1, len(sh)):.1f}s)")
     (job.dir / "director").mkdir(exist_ok=True)                       # every step's output, for debugging: what each call produced, before the next step touched it
@@ -538,6 +582,6 @@ def _direct(job, cfg, caps, feed):
     job.write("research.json", res)
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
                                  "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {})})
-    job.write("items.json", {"title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
+    job.write("items.json", {**({"portraits": portraits} if portraits else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
                              "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {})} for x in sh]})
     if feed: feed(("end",))

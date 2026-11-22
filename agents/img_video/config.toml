@@ -100,6 +100,8 @@ max_refs_per_picture = 2                    # photos of the people in the story 
 video_picture_scale = 1.5                 # VIDEO ONLY: draw the pictures at this multiple of the Wan input size (e.g. 1.5 -> 640x640 for 1:1) instead of the full 1024 size; 0 = full size. Picture sets and single images never use it.
 warm_pictures = true                 # load the picture model on the 3090 while the research and the director run (they leave the GPU idle ~85 s), so the first picture is not 27 s slower. Best effort; picture sets and videos.
 stream_pictures = true             # draw pictures while the director is still writing the next shots (only when the pictures are drawn on the 3090: this machine's GPU would compete with the writer)
+subject_portraits = true            # a recurring subject with no photo is drawn ONCE as a plain portrait, which is then the reference for every picture that shows them (same path as a user's photos); false = every picture draws them from words alone
+max_portraits = 4                      # most portraits drawn per job (the most used subjects first)
 
 [director]
 style_share = 0.25                      # share of the prompt cap the style line may use (the rest goes to the scene and the no-text clause)
