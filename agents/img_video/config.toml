@@ -73,6 +73,16 @@ negative = "blurry, distorted, extra limbs, deformed face, text, watermark, subt
 [voice]
 exaggeration = 0.4
 cfg_weight = 0.5
+refs_dir = "~/RoyVa/runtime/tts/refs"     # the reference recordings (male.wav, female.wav, manifest.json) made by tools/make_voice_refs.py; used only when a request asks for several narrators
+
+[emotions]                                # how a line is delivered when several narrators are used: name = [exaggeration, cfg_weight] (more exaggeration = more expressive, lower cfg_weight = looser pace)
+neutral = [0.4, 0.5]
+dry = [0.35, 0.6]
+serious = [0.45, 0.55]
+warm = [0.5, 0.45]
+amused = [0.6, 0.45]
+excited = [0.8, 0.35]
+dramatic = [0.75, 0.4]
 
 [paths]
 jobs = "jobs"                            # relative to the agent folder

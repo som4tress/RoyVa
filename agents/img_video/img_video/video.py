@@ -7,7 +7,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, guard, wan
+from . import config, guard, voices, wan
 
 
 def vdir(job):
@@ -62,8 +62,15 @@ def storyboard(job, cfg, caps):
     """No model call: the director already wrote motion and narration for every shot (with the narration length budget). This only attaches the pictures and the sizes."""
     vdir(job); res, dr = job.read("result.json"), job.read("direction.json"); sz = caps["video"]["sizes"][job.state["request"]["aspect"]]
     narrated = job.read("plan.json").get("narrated", True)
+    nars = dr.get("narrators") or []                                   # only when the request asked for several narrators: each shot then carries its speaker's reference recording and delivery settings
+    refs = voices.require_refs(cfg, nars) if nars else {}; gender = {x["id"]: x["gender"] for x in nars}
+    def own_voice(s):
+        if not nars: return {}
+        ex, cf = voices.emotion_params(cfg.get("emotions"), s.get("emotion"), cfg["voice"]["exaggeration"], cfg["voice"]["cfg_weight"])
+        return {"speaker": s.get("speaker"), "voice_ref": refs[gender.get(s.get("speaker"), nars[0]["gender"])], "exaggeration": ex, "cfg_weight": cf}
     job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
-        "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", "")} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
+        **({"narrators": nars} if nars else {}),
+        "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s)} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
 
 def voice(job, cfg, caps):
