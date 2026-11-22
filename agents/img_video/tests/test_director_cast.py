@@ -17,7 +17,7 @@ SCENE = {"subject": "Harry walks down a torch-lit corridor, facing the camera", 
 
 def make_fake(characters, shot_chars, seen=None, appearance=None):
     short = len(characters) > 1
-    cast = [{"id": c["id"], "appearance": (appearance or {}).get(c["id"], (HARRY2 if short else HARRY) if c["id"] == "harry" else (GINNY2 if short else GINNY))} for c in characters]
+    cast = [{"id": c["id"], "appearance": ap, "outfit": ap} for c in characters for ap in [(appearance or {}).get(c["id"], (HARRY2 if short else HARRY) if c["id"] == "harry" else (GINNY2 if short else GINNY))]]      # the outfit is the whole text: nothing is added
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if seen is not None: seen.append((system, user))
         if "before anything is drawn. First" in system:
@@ -101,9 +101,9 @@ class CastTests(unittest.TestCase):
         calls = []
         def ask(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             good = {"decisions": [{"detail": "d", "value": "v"}], "style": {"look": "anime", "palette": "warm", "lighting": "torch", "camera": "wide"}, "recurring": []}
-            tries = [dict(good, cast=[{"id": "harry", "appearance": HARRY2}]),                                                                             # ginny is missing
-                     dict(good, cast=[{"id": "harry", "appearance": "x " * 200}, {"id": "ginny", "appearance": GINNY2}]),                                     # far too long
-                     dict(good, cast=[{"id": "harry", "appearance": HARRY2}, {"id": "ginny", "appearance": GINNY2}])]
+            tries = [dict(good, cast=[{"id": "harry", "appearance": HARRY2, "outfit": HARRY2}]),                                                                             # ginny is missing
+                     dict(good, cast=[{"id": "harry", "appearance": "x " * 200, "outfit": "x"}, {"id": "ginny", "appearance": GINNY2, "outfit": GINNY2}]),                                     # far too long
+                     dict(good, cast=[{"id": "harry", "appearance": HARRY2, "outfit": HARRY2}, {"id": "ginny", "appearance": GINNY2, "outfit": GINNY2}])]
             for o in tries:
                 msg = check(o); calls.append(msg)
                 if msg is None: return o

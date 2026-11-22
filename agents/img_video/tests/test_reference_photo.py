@@ -85,7 +85,7 @@ seen_ask = []
 
 
 def make_llm(characters, shot_chars, seen=None, appearances=None):
-    cast = [{"id": c["id"], "appearance": (appearances or {}).get(c["id"], f"outfit of {c['id']}")} for c in characters]
+    cast = [{"id": c["id"], "appearance": ap, "outfit": ap} for c in characters for ap in [(appearances or {}).get(c["id"], f"outfit of {c['id']}")]]
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if seen is not None: seen.append((system, user))
         if "before anything is drawn. First" in system:
@@ -349,7 +349,7 @@ class DirectorFlowTests(unittest.TestCase):
         seen = []
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             seen.append(user); o = make_llm([{"id": "a", "name": "Ann", "in": ["1.1"]}, {"id": "n", "name": "Nik", "origin": "invented"}], [["a", "n"]])(c, system, user, temperature, max_tokens, None)
-            if "fixing every open detail" in system: o = dict(o, cast=[{"id": "a", "outfit": "short grey hair, glasses, navy coat"}, {"id": "n", "appearance": "tall, grey beard, green apron"}])
+            if "fixing every open detail" in system: o = dict(o, cast=[{"id": "a", "outfit": "short grey hair, glasses, navy coat"}, {"id": "n", "appearance": "tall, grey beard, green apron", "outfit": "green apron"}])
             if check: assert check(o) is None, check(o)
             return o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake), mock.patch.object(llm, "ask_about_image", return_value=SOLO):

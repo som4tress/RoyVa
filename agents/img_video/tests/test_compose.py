@@ -120,7 +120,7 @@ class DirectorComposeTests(unittest.TestCase):
                      "shot_list": [{"topic": "t1", "purpose": "p", "characters": ["a", "b"]}, {"topic": "t2", "purpose": "p", "characters": []}]}
             elif "fixing every open detail" in system:
                 o = {"decisions": [{"detail": "d", "value": "v"}], "style": {"look": "cinematic photo", "palette": "warm gold", "lighting": "sunset", "camera": "eye-level"},
-                     "cast": [{"id": "a", "appearance": "red dress, black boots, black leather gloves"}, {"id": "b", "appearance": "white shirt, khaki pants, dark shoes"}], "recurring": []}
+                     "cast": [{"id": "a", "appearance": "red dress, black boots, black leather gloves", "outfit": "red dress, black boots, black leather gloves"}, {"id": "b", "appearance": "white shirt, khaki pants, dark shoes", "outfit": "white shirt, khaki pants, dark shoes"}], "recurring": []}
             elif "shorten text" in system: o = {k: "short phrase" for k in director.SCENE}
             else: o = {"rules_applied": "r", "scene": {"subject": "They stroll hand in hand", "setting": "cobblestone street, wide shot", "colors": "gold, red"}, "caption": "c", "motion": "pan", "narration": "line"}
             if check:

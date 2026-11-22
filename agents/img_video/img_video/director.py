@@ -303,10 +303,21 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
             res.append({"question": "more", "text": r["text"], "secs": round(r["secs"], 1)})
 
 
+def with_outfit(text, outfit, cc):
+    """A character's words cut to the limit, but the clothes the model named always survive: the old cut drops the LAST items, and a model that wrote the clothes last lost them (the picture model then dressed the character differently in every shot).
+    Without an outfit, or when it is already in the cut text, this is exactly the old cut."""
+    final = compose.cut_items(text, cc)
+    if not outfit or compose.words(outfit) <= compose.words(final): return final
+    keep = compose.cut_items(outfit, max(20, cc // 2)); ow = compose.words(keep)
+    rest = ", ".join(i for i in compose.items_of(text) if not compose.words(i) <= ow)
+    return ", ".join(x for x in (compose.cut_items(rest, max(10, cc - len(keep) - 2)) if rest else "", keep) if x)
+
+
 def decide(cfg, req, p, an, res, log=None):
     style_cap = int(cfg["limits"]["image_prompt_chars"] * (cfg.get("director") or {}).get("style_share", 0.25)); style_words = style_cap // 10
     chars = an.get("characters") or []; cc = char_cap(cfg, an)
     asked = [c for c in chars if c["origin"] != "photo"]                  # a subject with a photo is not written by the model: its look is what the request states plus what its photo shows
+    no_outfit_asked = []                                                  # a missing outfit is asked for once; after that the answer stands (the writer is never failed over it)
     def check(o):
         if not isinstance(o.get("decisions"), list) or not o["decisions"]: return "decisions must be a non-empty list"
         if asked:
@@ -316,6 +327,8 @@ def decide(cfg, req, p, an, res, log=None):
                 ap = c.get("appearance") if isinstance(c, dict) else None
                 if not isinstance(ap, str) or not ap.strip(): return "every cast entry needs an appearance"
                 if len(ap) > cc * 1.3: return f"the text of {c.get('id')} is {len(ap)} characters; at most {cc}, keep only what makes them recognizable"
+                if not no_outfit_asked and not (isinstance(c.get("outfit"), str) and c["outfit"].strip()):
+                    no_outfit_asked.append(1); return f"every cast entry needs an outfit: what {c.get('id')} wears, with the colors (for an animal, vehicle or object: its colors and markings)"
         st = o.get("style")
         if not isinstance(st, dict) or not all(_s(st, k) for k in ("look", "palette", "lighting", "camera")): return "style needs look, palette, lighting and camera"
         return None
@@ -324,7 +337,7 @@ def decide(cfg, req, p, an, res, log=None):
         + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "") + "\n"
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
         "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
-        + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear}], " if asked else "")
+        + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
         + "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]}", temperature=0.4, max_tokens=3000, check=check)
     o["style"] = fit_style(cfg, o["style"], style_cap, log)
     by_id = {str(c.get("id")): c for c in (o.get("cast") or []) if isinstance(c, dict)}
@@ -334,9 +347,10 @@ def decide(cfg, req, p, an, res, log=None):
             return compose.merge_look(c.get("stated_look", ""), photo) or c["role"] or c["name"]
         m = by_id.get(c["id"]) or {}; text = m.get("appearance") or m.get("outfit") or c["role"] or c["name"]
         return ", ".join(str(x) for x in text) if isinstance(text, list) else text
+    def outfit_of(c): o = (by_id.get(c["id"]) or {}).get("outfit"); return o.strip() if isinstance(o, str) else ""
     o["cast"] = [{"id": c["id"], "name": c["name"], "origin": c["origin"], "role": c["role"], "main": c["main"], "photo": c["origin"] == "photo", "photos": c.get("photos", []), "pointers": c.get("pointers", {}), "label": c["name"],
                   "kind": c.get("kind", "person"), "what": c.get("what", ""),
-                  "appearance": compose.cut_items(look_of(c), cc)} for c in chars]
+                  "appearance": (with_outfit(look_of(c), outfit_of(c), cc) if c["origin"] != "photo" else compose.cut_items(look_of(c), cc))} for c in chars]
     return o
 
 
