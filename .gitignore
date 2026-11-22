@@ -19,3 +19,6 @@ config/opencode.json
 
 # Real household terms for the live tests (copy tests/local_names.example.json)
 tests/local_names.json
+
+# Local backups of the machine-specific deployment config
+lares.toml.bak*
