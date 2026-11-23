@@ -290,9 +290,12 @@ def cast_line(cast, ids, room, labels=None):
 PHOTO_ASK = ('List every person visible in this photo as JSON: {"subjects": [{"at": "left" or "center" or "right" or "only", "look": "at most 10 words: visible hair, glasses, beard, clothing"}]}. '
              '"at" is their place in the photo ("only" when there is one subject). An empty list when no one is visible. No names, no guesses about who they are, no background. '
              'Describe only what they look like, never a pose or an action, furniture, or where they are.')
-OBJECT_ASK = ('\nThe user wants this made from the photo: "{query}". When the photo shows no person, or a pet, list instead the one to three things the request is about (a car, a dog, a pair of shoes, a bottle), '
-              'each as {{"at": ..., "kind": "animal" or "object", "what": "its name in at most 3 words", "look": "at most 10 words: color, make, shape, markings"}}. People always come first and are described as above. Never list the background or scenery. '
-              'The look is only what it looks like, never a pose or an action, furniture, or where it is.')
+PHOTO_ASK_REQUEST = ('The user wants this made from the photo: "{query}".\n'
+                     'List who or what this photo shows, for making what the user asks. First every person visible. When there is no person, or the request is about an animal or a thing (for example a car, a dog, a pair of shoes), '
+                     'list instead the one to three animals or things the request is about. JSON: {{"subjects": [{{"at": "left" or "center" or "right" or "only", "kind": "person" or "animal" or "object", "what": "its name in at most 3 words", '
+                     '"look": "at most 10 words: what it looks like (people: hair, glasses, beard, clothing; animals and things: color, make, shape, markings)"}}]}}. "at" is the place in the photo ("only" when there is one subject). '
+                     'An empty list when the photo shows nobody and nothing the request is about, for example an empty room or a landscape. '
+                     'The look is only what it looks like, never a pose or an action, furniture, or where it is. No names, no guesses about who they are, no background.')
 
 
 def _parse_subjects(text):
@@ -319,9 +322,11 @@ def describe_photos(job, cfg, query=""):
     except (OSError, ValueError): pass
     out = []
     for k, path in enumerate(refs, 1):
-        try: subs = _parse_subjects(llm.ask_about_image(cfg["llm"], path.read_bytes(), PHOTO_ASK + (OBJECT_ASK.format(query=" ".join(query.split())[:300]) if query.strip() else ""), max_tokens=250))
+        ask = PHOTO_ASK_REQUEST.format(query=" ".join(query.split())[:300]) if query.strip() else PHOTO_ASK                 # with a request: one question about who or what the photo is for, with the answer forced to JSON; without: the people-only question, as always
+        try: subs = _parse_subjects(llm.ask_about_image(cfg["llm"], path.read_bytes(), ask, max_tokens=250, json_mode=bool(query.strip())))
         except Exception as e: subs = None; job.log(f"  photo {k}: could not be read ({str(e)[:80]})")      # noqa: BLE001
         if subs is None: subs = [{"at": "only", "look": ""}]; job.log(f"  photo {k}: assuming one person")
+        if subs == []: job.log(f"  photo {k}: shows nobody and nothing the request is about; not used")          # said in words: a photo that is dropped must not be dropped silently
         out.append(subs)
     cache.write_text(json.dumps(out)); job.log("  photos: " + " | ".join(f"{k}: " + (f"{len(x)} subject(s)" if x else "no one") for k, x in enumerate(out, 1)))
     return out

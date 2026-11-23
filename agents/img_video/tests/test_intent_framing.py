@@ -10,16 +10,16 @@ TOPIC_WORDS = ("dog", "leo", "harry", "hogwarts", "car", "race", "news", "studio
 
 class PhotoLook(unittest.TestCase):
     def test_both_photo_questions_say_to_leave_out_pose_furniture_and_place(self):
-        for name, t in (("person", director.PHOTO_ASK), ("thing", director.OBJECT_ASK)):
+        for name, t in (("people only", director.PHOTO_ASK), ("with a request", director.PHOTO_ASK_REQUEST)):
             low = t.lower(); self.assertIn("pose", low, name); self.assertIn("furniture", low, name); self.assertIn("where", low, name)
 
     def test_the_wording_names_no_subject_or_place(self):
-        for t in (director.PHOTO_ASK, director.OBJECT_ASK):
+        for t in (director.PHOTO_ASK, director.PHOTO_ASK_REQUEST):
             low = t.lower().replace("a pair of shoes", "").replace("a car, a dog", "")                              # the existing examples of things a request can be about
             for w in ("harry", "hogwarts", "leo", "labrador", "table", "paris"): self.assertNotIn(w, low)
 
     def test_the_answer_format_is_unchanged(self):
-        self.assertIn('"subjects"', director.PHOTO_ASK); self.assertIn('"at"', director.PHOTO_ASK); self.assertIn("at most 10 words", director.PHOTO_ASK); self.assertIn('"kind"', director.OBJECT_ASK)
+        self.assertIn('"subjects"', director.PHOTO_ASK); self.assertIn('"at"', director.PHOTO_ASK); self.assertIn("at most 10 words", director.PHOTO_ASK); self.assertIn('"kind"', director.PHOTO_ASK_REQUEST)
 
 
 class RulesAskForWhatMustStayInView(unittest.TestCase):
