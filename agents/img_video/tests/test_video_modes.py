@@ -23,7 +23,7 @@ class ModeTests(unittest.TestCase):
             job = Job.create(d, req)
             with mock.patch.object(llm, "ask_json", return_value=plan_reply(narrated)) as m:
                 pipeline.plan(job, CFG, CAPS)
-            return job.read("plan.json")["narrated"], m.call_args[0][2]
+            return job.read("plan.json")["narrated"], m.call_args_list[0][0][2]
 
     def test_only_a_video_can_be_narrated_and_the_planner_decides(self):
         self.assertEqual(self._plan({"query": "q", "aspect": "1:1", "video": True}, True)[0], True)

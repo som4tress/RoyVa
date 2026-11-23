@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import comfy, config, director, guard, llm, local_sd, progress, research, verify, video
 from .jobs import Job, fingerprint
 
-V = {"plan": 6, "research": 2, "direct": 6, "images": 11}     # per-stage prompt version: bump when that stage's prompt or logic changes so old results are not reused
+V = {"plan": 8, "research": 2, "direct": 6, "images": 11}     # per-stage prompt version: bump when that stage's prompt or logic changes so old results are not reused
 
 
 def policy_text(cfg):
@@ -28,6 +28,24 @@ NARRATED_FIELD = (", \"narrated\": true if the video should have a voice-over na
 SECONDS_FIELD = (", \"seconds\": the length of the video in seconds if the request states one (\"2 minutes\" is 120, \"a minute and a half\" is 90, \"30 seconds\" is 30), otherwise null")
 
 
+def _lookup_check(job, cfg, req, o):
+    """A narrated video says things. When the planner said no lookup is needed, one short focused question asks whether a correct video would need information the model does not have (current or local conditions, recent figures, results, schedules, news).
+    The planner's first answer misses this when the request reads like a scene to draw ("a presenter in front of a wall covers ..."). A yes brings its own research questions; a no, a failed call or a yes without questions leaves the plan as it was."""
+    def check(x):
+        if not isinstance(x.get("needs_lookup"), bool): return "needs_lookup must be true or false"
+        if x["needs_lookup"] is True and not (isinstance(x.get("research_questions"), list) and any(isinstance(q, str) and q.strip() for q in x["research_questions"])): return "needs_lookup is true but research_questions is empty"
+        return None
+    try:
+        x = llm.ask_json(cfg["llm"], "You check whether a narrated video needs facts that must be looked up.",
+            f"Today's date: {_today()}\nRequest: {req['query']}\n\nThe video will state facts out loud. Would a correct video need information that you do not have, such as current or local conditions, recent figures, results, schedules or news, "
+            "which would be invented if it were not looked up? Facts that are common knowledge or part of a story, a lesson or a description need no lookup. "
+            "Return JSON: {\"needs_lookup\": true or false, \"research_questions\": [complete instructions to a web researcher, including today's date; each asks ONLY for facts to look up; empty when needs_lookup is false]}", temperature=0.0, max_tokens=600, check=check)
+    except llm.LLMError as e:
+        job.log(f"  lookup check skipped: {str(e)[:100]}"); return
+    qs = [q.strip() for q in (x.get("research_questions") or []) if isinstance(q, str) and q.strip()]
+    if x.get("needs_lookup") is True and qs: o["needs_web"] = True; o["research_questions"] = qs; job.log("  the video states facts that must be looked up: research added")
+
+
 def plan(job, cfg, caps):
     req = job.state["request"]; lim = cfg["limits"]
 
@@ -40,10 +58,11 @@ def plan(job, cfg, caps):
         return None
     o = llm.ask_json(cfg["llm"], "You plan how to fulfil a request for a set of generated pictures.",
         f"Today's date: {_today()}\nRequest: {req['query']}\n\nReturn JSON: {{\"count\": number of pictures requested (use {req.get('count') or 'the number in the request, or 6 if none is stated'}), "
-        "\"needs_web\": true if the request depends on current events or facts that must be looked up on the web, otherwise false, "
+        "\"needs_web\": true if the request depends on facts that must be looked up on the web: current events, or anything whose true value changes with time or place (weather, prices, scores, schedules, news, conditions) or that you could not know without looking it up, even when the request does not say \"today\" or \"current\", and also when a presenter, reporter or host is asked to report such facts (the video then has to say true things); otherwise false, "
         "\"research_questions\": [complete instructions to a web researcher, including today's date when current news is involved. Each must ask ONLY for facts to look up (never for creative work such as choosing visuals or writing captions); usually one is enough; empty if needs_web is false], "
         "\"tone\": \"the tone asked for, in a few words\", \"visual_style\": \"one phrase describing a single consistent look for ALL the pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever the request calls for)\"" + (NARRATED_FIELD + SECONDS_FIELD) * bool(req.get("video")) + "}", check=check)
     o["narrated"] = bool(req.get("video")) and (o["narrated"] if isinstance(o.get("narrated"), bool) else False)      # only a video can be narrated; the planner decides, a missing answer means silent
+    if req.get("video") and o["narrated"] and not o.get("needs_web"): _lookup_check(job, cfg, req, o)
     if req.get("video") and req.get("seconds") and not isinstance(o.get("seconds"), (int, float)):      # the query text states no length but the caller passed one (the chat model often drops it from its rewrite of the query)
         o["seconds"] = req["seconds"]; job.log(f"  length {req['seconds']} s passed with the request")
     if req.get("video") and isinstance(o.get("seconds"), (int, float)):                          # the request states a length: the number of shots follows from it. A count passed by the chat model does not override it (the model fills one in even when the user gave none)
