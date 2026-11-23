@@ -117,9 +117,9 @@ def picture_size(cfg, caps, req):
     return min(w, r16(ww)), min(h, r16(wh))
 
 
-def sheet_size(rows):
-    """The size a turnaround sheet is drawn at: wide enough for three views and one row (384 px) tall per subject. A reference costs about the same whatever its size."""
-    return 1280, 384 * rows
+def sheet_size(w, h):
+    """The size a reference picture with several subjects side by side is drawn at: wide enough for their faces (about 1.6:1; a landscape picture keeps its own size). A reference costs the same whatever its size."""
+    return (w, h) if w >= h * 1.6 else (max(w, int(round(h * 1.6 / 16)) * 16), h)
 
 
 def images(job, cfg, caps, source=None):
@@ -140,7 +140,7 @@ def _images(job, cfg, caps, source):
         (job.dir / "portraits").mkdir(exist_ok=True)
         for p in portraits:
             prompt = ", ".join(part for part in (p["prompt"], cfg["policy"].get("image_text")) if part); seed = int(fingerprint([job.id, "portrait", p["number"]]), 16) % 2**31
-            pw, ph = sheet_size(len(p.get("ids") or [p.get("id")])) if p.get("sheet") else (w, h)
+            pw, ph = sheet_size(w, h) if p.get("sheet") else (w, h)
             png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, seed); render += secs
             (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
     for i, x in source.items():

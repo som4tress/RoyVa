@@ -40,7 +40,7 @@ SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) m
 
 
 REF_CLAUSE = "Only the people come from the references."      # short on purpose: the photos give the people, never the scene
-PORTRAIT_CLAUSE = "Only the subjects come from the references, each drawn once; their pose and the camera angle follow the scene, never the layout of the sheet."           # for a subject drawn once as a portrait (not a user's photo)
+PORTRAIT_CLAUSE = "Only the subjects come from the references; their pose and the camera angle follow the scene."           # for a subject drawn once as a portrait (not a user's photo)
 REF_TAG = " (right in reference image 1)"                          # the longest tag after a photo person's name in a picture prompt
 
 
@@ -63,14 +63,14 @@ def portrait_subjects(cfg, req, an, dec, n):
     uses = collections.Counter(i for sh in an.get("shot_list", [])[:n] for i in (sh.get("characters") or []))
     cand = [c for c in dec.get("cast") or [] if not c.get("photo") and uses[c["id"]] >= 2 and c.get("appearance")]
     cand = sorted(cand, key=lambda c: -uses[c["id"]])[:max(0, int(pc.get("max_portraits", 4)))]
-    sheet = pc.get("portrait_layout", "turnaround") == "turnaround"
-    per = min(3, max(1, int(pc.get("sheet_subjects", 2)))) if sheet else 1       # "turnaround": several subjects, each a row of front/side/back views, in ONE reference picture; "separate": one plain portrait each
+    sheet = pc.get("portrait_layout", "separate") == "sheet"
+    per = min(3, max(1, int(pc.get("sheet_subjects", 2)))) if sheet else 1       # "sheet": several subjects side by side in ONE reference picture; "separate": one plain portrait each
     out, look = [], dec["style"].get("look", "")
     for n, i in enumerate(range(0, len(cand), per), len(req.get("references") or []) + 1):
         grp = cand[i:i + per]
-        for c, where in zip(grp, ROWS[len(grp)]): c.update(photo=True, photos=[n], pointers={n: where}, looks={n: c["appearance"]}, portrait=True)             # like two people in one photo: a pointer says who is where
+        for c, where in zip(grp, SIDES[len(grp)]): c.update(photo=True, photos=[n], pointers={n: where}, looks={n: c["appearance"]}, portrait=True)             # like two people in one photo: a pointer says who is where
         out.append({"number": n, "id": grp[0]["id"], "ids": [c["id"] for c in grp], "name": " and ".join(c["name"] for c in grp), "names": [c["name"] for c in grp],
-                    "prompt": turnaround_prompt(grp, look) if sheet else portrait_prompt(grp[0], look), **({"sheet": True} if sheet else {})})
+                    "prompt": sheet_prompt(grp, look) if len(grp) > 1 else portrait_prompt(grp[0], look), **({"sheet": True} if len(grp) > 1 else {})})
     return out
 
 
@@ -89,17 +89,16 @@ def portrait_prompt(c, look=""):
     return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, in a relaxed three-quarter view turned slightly toward the camera, framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else "")
 
 
-ROWS = {1: ("",), 2: ("top row", "bottom row"), 3: ("top row", "middle row", "bottom row")}       # where each subject is on a sheet: the pointer, like "left" for two people in one photo
-ROW_WORDS = {1: ("One row",), 2: ("Top row", "Bottom row"), 3: ("Top row", "Middle row", "Bottom row")}
-VIEWS = "shown three times: front three-quarter view, side profile and rear view"
+SIDES = {1: ("",), 2: ("left", "right"), 3: ("left", "center", "right")}       # where each subject is on a sheet: the pointer, like "left" for two people in one photo
 
 
-def turnaround_prompt(subs, look=""):
-    """One reference picture for up to three subjects: each is a ROW showing the subject from the front, the side and the back (a turnaround sheet). With only a front view as the reference, the picture model copies that angle into
-    every shot (a "from behind" shot came out as a front view); with all three views it can follow the scene's camera and still draw the same subject."""
-    look = portrait_look(look)
-    rows = " ".join(f"{label}: {c['name']}: {c['appearance'].strip().rstrip('.')}, {VIEWS}." for c, label in zip(subs, ROW_WORDS[len(subs)]))
-    return f"Reference turnaround sheet on a plain neutral studio background. {rows} Evenly spaced, each view fully visible, soft even light, sharp focus" + (f", {look}" if look else "")
+def sheet_prompt(subs, look=""):
+    """Several subjects side by side in ONE reference picture (each is then found by its side, like two people in one photo): their own words, their places, a relaxed three-quarter view."""
+    look = portrait_look(look); sides = SIDES[len(subs)]
+    who = " ".join(f"{c['name']}: {c['appearance'].strip().rstrip('.')}." for c in subs)
+    where = ", ".join(f"{c['name']} on the {s}" for c, s in zip(subs[:-1], sides)) + f" and {subs[-1]['name']} on the {sides[-1]}"
+    return (f"{who} Side by side: {where}, each fully visible with space between them. Plain neutral studio background, each in a relaxed three-quarter view turned slightly toward the camera, "
+            "framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else ""))
 
 
 def ref_label(name, number, pointer=""):
@@ -505,11 +504,16 @@ NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per person who speak
 SHOT_NARRATION = ", \"narration\" (what the narrator says over this picture; at most {budget} characters; spoken language; no stage directions)"
 
 
-def shot_format(video=True, narrated=True, speakers=None, emotions=None):
+SHOT_VIEW = (", \"view\" (the camera view of this shot, one of: front (the subjects seen from the front or three-quarter front, head-on or close up), side (seen from the side), rear (seen from behind), "
+             "other (aerial, interior, abstract, or nobody facing the camera))")
+VIEWS = ("front", "side", "rear", "other")
+
+
+def shot_format(video=True, narrated=True, speakers=None, emotions=None, views=False):
     """The fields a shot needs: always scene and caption; a motion line only for a video; a narration line only for a narrated video; and, only when several narrators were asked for, who speaks the line and how."""
     who = ((f", \"speaker\" (who says this line, one of: {', '.join(speakers)}; they trade lines like a conversation, reacting to each other, and the same one never speaks three lines in a row)" if speakers else "")
            + (f", \"emotion\" (how this line is delivered, one of: {', '.join(emotions)})" if speakers and emotions else "")) if narrated else ""
-    return SHOT_HEAD + (SHOT_MOTION if video else "") + (SHOT_NARRATION if narrated else "") + who + "."
+    return SHOT_HEAD + (SHOT_MOTION if video else "") + (SHOT_NARRATION if narrated else "") + who + (SHOT_VIEW if views else "") + "."
 
 
 SHOT_FORMAT = shot_format()
@@ -538,8 +542,9 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
     budget = video.narration_budget(caps); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators]; emotions = list((cfg.get("emotions") or {}))
-    fmt = shot_format(is_video, narrated, speakers, emotions)
-    cast = dec.get("cast") or []; names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
+    cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
+    fmt = shot_format(is_video, narrated, speakers, emotions, views_on)
+    names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
            f"Decisions already made: {json.dumps(dec['decisions'], ensure_ascii=False)}\nStyle bible: {json.dumps(dec['style'], ensure_ascii=False)}\nRecurring elements: {json.dumps(dec.get('recurring', []), ensure_ascii=False)}\n"
            + (f"Kind of piece: {an.get('kind', 'explainer')}\nCast (their looks are added to every picture description automatically): {json.dumps([{k: c[k] for k in ('id', 'name', 'role', 'appearance')} for c in cast], ensure_ascii=False)}\n" if cast else "")
@@ -569,6 +574,11 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
             if not extra: break
             ids = ids + extra
             if log: log(f"  shot {k}: the scene also shows {', '.join(names[i] for i in extra)}: written again with them in the shot")
+        view = (str(o.get("view") or "").strip().lower() if views_on else ""); view = view if view in VIEWS else ("front" if views_on else "")
+        if view not in ("", "front") and any(by_id[i].get("portrait") for i in ids):       # a reference carries its own camera angle: a rear / side / aerial shot is drawn from the scene and the words, without the portrait (a user's photos stay)
+            gated = [dict(c, photo=False) if c.get("portrait") else c for c in cast]
+            order, labels = select_refs(gated, ids, k, int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2))); clause_ref = ref_clause(gated, ids) if labels else ""
+            people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]; line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
         raw, info = dict(o["scene"]), {}
         o["scene"] = fit_scene(cfg, o["scene"], lim_k, scene_cap_k, (lambda m, k=k: log(f"  shot {k}: {m.strip()}")) if log else None, info)
         composed = None
@@ -580,7 +590,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("speaker", "emotion") if narrators else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"prompt": composed["prompt"], "style": composed["style"], "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], "style": composed["style"], "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
         if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {})}))          # the picture can be drawn now
     return out
