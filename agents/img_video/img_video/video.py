@@ -7,7 +7,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, guard, voices, wan
+from . import config, guard, music, voices, wan
 
 
 def vdir(job):
@@ -68,8 +68,13 @@ def storyboard(job, cfg, caps):
         if not nars: return {}
         ex, cf = voices.emotion_params(cfg.get("emotions"), s.get("emotion"), cfg["voice"]["exaggeration"], cfg["voice"]["cfg_weight"])
         return {"speaker": s.get("speaker"), "voice_ref": refs[gender.get(s.get("speaker"), nars[0]["gender"])], "exaggeration": ex, "cfg_weight": cf}
+    track = None
+    if dr.get("music"):                                                 # background music: one track of the local library by mood (the writer picks), mixed under the voices at the end
+        track = music.choose(cfg, dr["music"]); mc = cfg.get("music") or {}
+        if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", ""), "source": track.get("source", ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
+        else: job.log("  music: no track of the library fits the mood; the video has no music")
     job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
-        **({"narrators": nars} if nars else {}),
+        **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
         "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s)} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
 
@@ -104,6 +109,17 @@ def xfade_filter(durations, xf, audio=True):
     return ";".join(vf + af), vl, al
 
 
+def mix_music(video_path, music_path, out_path, narrated, level_lufs, duck=True):
+    """The video with a background track under it: the track is looped or cut to the video's length, set to `level_lufs`, faded in (2 s) and out (3 s); under narration it is also ducked by the voice (sidechain compression),
+    so it drops while someone speaks and comes back in the gaps. The picture is copied untouched; the voice keeps the loudness its segments already have."""
+    dur = _dur(video_path); fo = max(0.0, dur - 3.0)
+    mu = f"[1:a]aloop=loop=-1:size=2000000000,atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,loudnorm=I={level_lufs}:TP=-1.5:LRA=11,afade=t=in:d=2,afade=t=out:st={fo:.3f}:d=3"
+    if narrated and duck: fg = f"{mu}[mu];[0:a]asplit=2[vo][sc];[mu][sc]sidechaincompress=threshold=0.02:ratio=10:attack=30:release=600[dk];[vo][dk]amix=inputs=2:duration=first:normalize=0[a]"
+    elif narrated: fg = f"{mu}[mu];[0:a][mu]amix=inputs=2:duration=first:normalize=0[a]"
+    else: fg = f"{mu}[a]"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video_path), "-i", str(music_path), "-filter_complex", fg, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", f"{dur:.3f}", str(out_path)], check=True)
+
+
 def assemble(job, cfg, caps):
     sb = job.read("video/storyboard.json"); d = vdir(job); v, pad = caps["video"], caps["padding"]; ow, oh = sb["out"]; lead = int(pad["lead_seconds"] * 1000); report = []
 
@@ -132,9 +148,11 @@ def assemble(job, cfg, caps):
         subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for p in segs for x in ("-i", str(p))], "-filter_complex", fg, "-map", f"[{vl}]", *(["-map", f"[{al}]"] if narrated else []), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
                         *rate_cap_args([_dur(p) for p in segs], pad["crossfade_seconds"], int(cfg["limits"]["max_video_mb"] * 1024 * 1024), narrated),
                         *(["-c:a", "aac", "-b:a", "160k"] if narrated else ["-an"]), "-movflags", "+faststart", str(out)], check=True)
+    if sb.get("music") and Path(sb["music"]["path"]).is_file():          # the optional background music, mixed under the voices
+        mixed = d / "video_music.mp4"; mix_music(out, Path(sb["music"]["path"]), mixed, narrated, sb["music"]["level_lufs"], sb["music"].get("duck", True)); mixed.replace(out)
     before = out.stat().st_size
     if fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024)): job.log(f"  video file {before / 1e6:.1f} MB is over the {cfg['limits']['max_video_mb']} MB upload limit: re-encoded to {out.stat().st_size / 1e6:.1f} MB")
     cut = [r["shot"] for r in report if r["line_cut"]]
     if cut: job.log(f"  WARNING: narration of shot(s) {cut} runs past its clip and was cut")
-    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut,
+    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sb["music"]["id"]} if sb.get("music") else {}),
                              "shots": [{k: v2 for k, v2 in r.items() if k != "seg"} for r in report]})

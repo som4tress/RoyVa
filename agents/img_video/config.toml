@@ -115,3 +115,9 @@ real_people = "allow"        # allow: real public figures may be depicted by nam
 image_text = "no text in image"   # appended to every picture prompt (measured 2026-11-16: Qwen-Image otherwise draws garbled or Chinese labels on diagram-like pictures); "" lets the model draw text
 allow = """Real public figures may appear, by name, in parody and satire."""
 alter = """When a real person is needed, describe a clearly stylised caricature with deliberately changed features (different hair, glasses, nose, clothing) and do not use their name in the picture description."""
+
+[music]
+dir = "~/RoyVa/runtime/music"        # the local library (manifest.json + tracks) made once by scripts/remote/acestep.sh library and fetched with fetch-library; used only when a video asks for music
+level_lufs = -26.0                   # the track's loudness under narration (the voice is at -16 LUFS): about 10 dB under it
+solo_lufs = -16.0                    # the track's loudness in a video without narration
+duck = true                          # lower the track while someone speaks (sidechain compression)

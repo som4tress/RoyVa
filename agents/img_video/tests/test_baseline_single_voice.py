@@ -33,7 +33,7 @@ class Baseline(unittest.TestCase):
 
     def test_silent_video_prompts_are_unchanged(self):
         an, shot, dr = run(True, False)
-        self.assertEqual((H(an), H(shot)), ("2eedc92ed0815a62", "2b2c23998bf83ab8"))
+        self.assertEqual((H(an.replace(director.MUSIC_CLAUSE, "")), H(shot)), ("2eedc92ed0815a62", "2b2c23998bf83ab8"))          # the analyze prompt of a video gained only the optional music clause (test_music)
         self.assertEqual(sorted(dr["shots"][0]), SHOT_KEYS); self.assertEqual(sorted(dr), DIRECTION_KEYS)
 
     def test_narrated_video_shot_prompt_and_output_shape(self):

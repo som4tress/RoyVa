@@ -10,7 +10,7 @@ import json
 import re
 import time
 
-from . import comfy, llm, research, video, voices
+from . import comfy, llm, music, research, video, voices
 from . import progress
 from .guard import cut as _cut
 from . import compose
@@ -180,6 +180,8 @@ def _norm_cast(an, n, subjects=None):
     an["place"] = " ".join(str(an.get("place") or "").split())[:40] if not isinstance(an.get("place"), (list, dict)) else ""
     an["kind"] = an.get("kind") if an.get("kind") in ("explainer", "story", "mood") else "explainer"
     an["narration_voice"] = an["narration_voice"].strip() if _s(an, "narration_voice") else "a neutral narrator"
+    m = an.get("music"); mood = " ".join(str(m.get("mood")).split()) if isinstance(m, dict) and isinstance(m.get("mood"), str) else ""
+    an["music"] = {"mood": mood} if mood else None                                               # the mood of the background music when the request asked for one
     an["narrators"] = voices.norm_narrators(an.get("narrators"))                                  # [] unless the request asked for several people to speak the voice-over
     return an
 
@@ -317,7 +319,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
                 "\"characters\": [the ids of the characters visible in this shot, empty when none]}}. For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
-                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + ".",
+                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
             if known and not any(c["origin"] == "photo" for c in an["characters"]): job.log("  photos NOT USED: the director could not tie any character to the people in them")
@@ -499,6 +501,8 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
              "\"scene\": {\"subject\": who or what is shown and what it is doing; say where the key things sit and which way people face only when that matters to the idea, \"setting\": where, with the framing or camera angle, \"colors\": the colors of the key objects and the light}, "
              "\"caption\" (one line in the requested tone, under 160 characters, no hashtags)")
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
+MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a score or a soundtrack: {\"mood\": the mood and style of the music in a few words, for example \"upbeat and punchy\"}; "
+                "for every other request null)")
 NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per person who speaks the voice-over. When the request asks for more than one speaker, such as a male and a female narrator, two anchors, or a host and a guest, "
                     "list every one of them: [{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}]. When the request has one voice or none, return an empty list)")
 SHOT_NARRATION = ", \"narration\" (what the narrator says over this picture; at most {budget} characters; spoken language; no stage directions)"
@@ -617,6 +621,10 @@ def _direct(job, cfg, caps, feed):
     from . import pipeline
     p, req = job.read("plan.json"), job.state["request"]; res = job.read("research.json"); n = p["count"]; sat = pipeline.policy_text(cfg)
     an = analyze(job, cfg, caps, p, req, res, n, sat)
+    want = None
+    if req.get("video"):                                                                       # background music: the request's own words (--music) win over the writer's reading; videos only
+        rm = req.get("music"); want = {"mood": " ".join(str(rm.get("mood")).split())} if isinstance(rm, dict) and rm.get("mood") else an.get("music")
+        if want: music.require(cfg); job.log(f"  music wanted: {want['mood']}")
     if not (req.get("video") and p.get("narrated", True)): an["narrators"] = []              # several narrators only mean something for a narrated video
     if an["narrators"]: voices.require_refs(cfg, an["narrators"]); job.log("  narrators: " + ", ".join(f"{x['label']} ({x['gender']})" for x in an["narrators"]))
     job.log(f"  analyzed: {an['kind']}, {len(an['rules'])} rules, {len(an['open_details'])} open details, " + (f"cast: {', '.join(c['name'] + ' (' + c['origin'] + ')' for c in an['characters'])}" if an["characters"] else "no characters"))
@@ -632,7 +640,7 @@ def _direct(job, cfg, caps, feed):
     job.write("director/01_analyze.json", an); job.write("director/02_decide.json", dec); job.write("director/03_budget.json", prompt_budget(cfg, dec)); job.write("director/04_shots.json", sh)
     job.write("research.json", res)
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
-                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {})})
+                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
     job.write("items.json", {**({"portraits": portraits} if portraits else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
                              "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {})} for x in sh]})
     if feed: feed(("end",))

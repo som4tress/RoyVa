@@ -294,5 +294,5 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
         finally:
             if fv: fv.result()
     if stop_after in ("voice", "clips"): return
-    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"]),
+    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {})),
                   lambda: video.assemble(job, cfg, caps), ["video/video.mp4", "video.json"])
