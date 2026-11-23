@@ -87,8 +87,8 @@ class DirectorField(unittest.TestCase):
 
     def test_the_analyze_prompt_only_gained_the_music_clause_and_only_for_videos(self):
         _, an = self.run_direct(video_on=True, narrated=False)
-        self.assertIn(director.MUSIC_CLAUSE, an); self.assertEqual(H(an.replace(director.MUSIC_CLAUSE, "")), ANALYZE_NO_MUSIC_HASH)
-        _, pic = self.run_direct(video_on=False); self.assertNotIn(director.MUSIC_CLAUSE, pic); self.assertEqual(H(pic), ANALYZE_NO_MUSIC_HASH)
+        self.assertIn(director.MUSIC_CLAUSE, an); self.assertEqual(H(an.replace(director.MUSIC_CLAUSE, "").replace(director.KEEP_IN_VIEW, "")), ANALYZE_NO_MUSIC_HASH)
+        _, pic = self.run_direct(video_on=False); self.assertNotIn(director.MUSIC_CLAUSE, pic); self.assertEqual(H(pic.replace(director.KEEP_IN_VIEW, "")), ANALYZE_NO_MUSIC_HASH)
 
     def test_a_music_answer_is_kept_in_the_direction_and_no_answer_leaves_the_old_shape(self):
         dr, _ = self.run_direct(music_answer={"mood": "  upbeat news  "}); self.assertEqual(dr["music"], {"mood": "upbeat news"})

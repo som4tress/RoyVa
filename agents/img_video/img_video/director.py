@@ -288,9 +288,11 @@ def cast_line(cast, ids, room, labels=None):
 
 
 PHOTO_ASK = ('List every person visible in this photo as JSON: {"subjects": [{"at": "left" or "center" or "right" or "only", "look": "at most 10 words: visible hair, glasses, beard, clothing"}]}. '
-             '"at" is their place in the photo ("only" when there is one subject). An empty list when no one is visible. No names, no guesses about who they are, no background.')
+             '"at" is their place in the photo ("only" when there is one subject). An empty list when no one is visible. No names, no guesses about who they are, no background. '
+             'Describe only what they look like, never a pose or an action, furniture, or where they are.')
 OBJECT_ASK = ('\nThe user wants this made from the photo: "{query}". When the photo shows no person, or a pet, list instead the one to three things the request is about (a car, a dog, a pair of shoes, a bottle), '
-              'each as {{"at": ..., "kind": "animal" or "object", "what": "its name in at most 3 words", "look": "at most 10 words: color, make, shape, markings"}}. People always come first and are described as above. Never list the background or scenery.')
+              'each as {{"at": ..., "kind": "animal" or "object", "what": "its name in at most 3 words", "look": "at most 10 words: color, make, shape, markings"}}. People always come first and are described as above. Never list the background or scenery. '
+              'The look is only what it looks like, never a pose or an action, furniture, or where it is.')
 
 
 def _parse_subjects(text):
@@ -362,7 +364,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"intent\" (one sentence: what the viewer should understand or feel; for a story, its premise), \"audience\", "
                 "\"characters\" (every person, animal, creature, vehicle or product the pictures follow as a recurring subject of a story, never the parts, concepts or things an explanation merely illustrates: [{\"id\": a short lowercase handle, \"name\": how they are called, \"origin\": \"named\" if the request names them or they are a well-known character, \"implied\" if it only refers to them (for example \"his girlfriend\": you choose who they are), \"invented\" if the story needs them, \"role\": a few words, \"stated_look\": only the words of the request itself about this character's clothes, colors and features, copied from it; never anything from the photo descriptions above (empty when the request says nothing about them), \"main\": true for the lead}]; an empty list when nobody recurs, for example when the request explains a natural process or shows objects or places), "
                 "\"stated\" (every concrete detail the request itself states: clothes, objects, places, actions, each a short phrase copied from it), \"place\" (the overall location in at most 4 words, empty when there is none), "
-                "\"rules\" (the facts and physical or spatial rules every picture must obey, each one short and checkable, taken from the material or from common knowledge; e.g. which way light travels, what is in front of or behind what), "
+                "\"rules\" (the facts and physical or spatial rules every picture must obey, each one short and checkable, taken from the material or from common knowledge; e.g. which way light travels, what is in front of or behind what" + KEEP_IN_VIEW + "), "
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
                 "\"characters\": [the ids of the characters visible in this shot, empty when none]}}. For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
@@ -573,6 +575,7 @@ NARRATORS_FOCUS = (", \"narrators\" (who speaks. When a person shown on screen s
                    "\"character\": the id of the character shown who speaks, from the list above, or an empty string when the speaker is not shown}]. When the voice-over is neutral, or a character tells their own story in the first person: an empty list)")
 FIXED_PLACE = ("The whole piece happens in one fixed place that is shown in a reference picture and does not change: the setting says the same place in the same words as the earlier shots, and only what this shot needs differs "
                "(what people do, what any screens or boards show, the framing). ")
+KEEP_IN_VIEW = ("; and what every picture must keep in view for the intent to land, such as the subjects whose relationship or action the piece is about, so that they are seen together, or the thing being explained")
 SET_CLAUSE = (", \"set\" (ONLY when the whole piece takes place in ONE unchanging place seen from a camera that does not travel, for example when the request puts its speakers or subject in one studio, room, desk, classroom or stage and nothing says they go anywhere else: a description of the empty place itself, "
               "its walls, furniture, equipment and light, in at most 40 words and without any person in it; when the piece moves between places, follows travel or shows different locations: an empty string)")
 NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per speaking voice the request asks for, whether it is heard as a voice-over or spoken by someone shown on screen. When the request asks for particular speakers, such as a female narrator, "
