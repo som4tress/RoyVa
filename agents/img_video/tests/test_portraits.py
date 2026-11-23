@@ -40,6 +40,25 @@ def neutral_scenes(fake):
     return wrapped
 
 
+class PortraitWording(unittest.TestCase):
+    C = {"name": "Red Car", "appearance": "Sleek matte red coupe with black racing stripes"}
+
+    def test_the_framing_fits_any_subject_not_just_a_person(self):
+        p = director.portrait_prompt(self.C, "anime")
+        self.assertNotIn("upper body", p); self.assertTrue(p.startswith("Red Car: Sleek matte red coupe")); self.assertIn("plain neutral studio background", p.lower()); self.assertIn("facing the camera", p); self.assertIn("sharp focus", p)
+
+    def test_motion_blur_in_the_videos_look_does_not_reach_the_portrait(self):
+        p = director.portrait_prompt(self.C, "Cinematic photorealism with motion blur and dramatic contrast")
+        self.assertNotIn("blur", p.lower()); self.assertIn("Cinematic photorealism", p); self.assertIn("dramatic contrast", p)
+        self.assertNotIn("  ", p); self.assertNotIn(" and and ", p); self.assertNotIn(",,", p)
+
+    def test_a_look_without_blur_words_is_kept_exactly(self):
+        for look in ("anime", "Photographic realism, warm film grain", "watercolor illustration with soft edges"): self.assertTrue(director.portrait_prompt(self.C, look).endswith(look), look)
+
+    def test_a_look_that_is_only_blur_leaves_no_dangling_comma(self):
+        p = director.portrait_prompt(self.C, "motion blur"); self.assertFalse(p.rstrip().endswith(",")); self.assertNotIn("blur", p.lower())
+
+
 class PortraitSelection(unittest.TestCase):
     def test_a_recurring_subject_gets_a_portrait_and_every_shot_with_them_uses_it(self):
         dr, it, msgs = direct(ONE, [["harry"], ["harry"], ["harry"]])

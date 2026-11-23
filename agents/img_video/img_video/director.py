@@ -70,9 +70,19 @@ def portrait_subjects(cfg, req, an, dec, n):
     return out
 
 
+BLUR = re.compile(r"\s*\b(?:(?:with|and)\s+)?(?:motion[- ]?blur(?:red)?|blurred|blur)\b", re.I)
+
+
+def portrait_look(look):
+    """The video's look without blur words: a reference picture must be sharp (a style such as "photorealism with motion blur" belongs to the action shots, and a blurred reference is copied into them)."""
+    t = re.sub(r"\s+", " ", BLUR.sub("", look or "")).strip(" ,;")
+    return re.sub(r"\s+(?:with|and)$", "", t).strip(" ,;")
+
+
 def portrait_prompt(c, look=""):
-    """The subject's own words (the same ones every shot uses) on a plain background, facing the camera, in the video's look: nothing of a scene that could leak into later pictures."""
-    return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, facing the camera, upper body, soft even light" + (f", {look.strip().rstrip('.')}" if look and look.strip() else "")
+    """The subject's own words (the same ones every shot uses) on a plain background, facing the camera and sharp, in the video's look: nothing of a scene that could leak into later pictures. The framing fits any subject (a person, an animal, a car): close enough to see the face or the main details."""
+    look = portrait_look(look)
+    return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, facing the camera, framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else "")
 
 
 def ref_label(name, number, pointer=""):
