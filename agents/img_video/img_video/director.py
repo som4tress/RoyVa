@@ -385,7 +385,8 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False):
+    asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
         if not isinstance(sc, dict) or not all(_s(sc, k) for k in SCENE):
@@ -396,6 +397,13 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
         if narration and (not _s(o, "narration") or len(o["narration"]) > int(budget * SLACK)): return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
+        if narration and about:                                            # the line must name what it is about, so that someone who has seen nothing else can follow it
+            ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
+            if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
+            if ab and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
+        pre = re.match(r"^\s*([A-Za-z][\w ]{0,24}):\s", o.get("narration") or "") if narration and speakers else None
+        if pre and "label" not in asked and any(compose.words(pre.group(1)) and compose.words(pre.group(1)) <= compose.words(sp.replace("_", " ")) for sp in speakers):
+            asked.add("label"); return f"the narration is only the words to be spoken: no speaker label like \"{pre.group(1)}:\" (the speaker is a separate field)"
         return None
     return check
 
@@ -505,6 +513,7 @@ MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a
                 "for every other request null)")
 NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per person who speaks the voice-over. When the request asks for more than one speaker, such as a male and a female narrator, two anchors, or a host and a guest, "
                     "list every one of them: [{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}]. When the request has one voice or none, return an empty list)")
+SHOT_ABOUT = (", \"about\" (what the narration line is about, as the name a headline would use: the country, organization, product, event or thing; the narration must use these words)")
 SHOT_NARRATION = ", \"narration\" (what the narrator says over this picture; at most {budget} characters; spoken language; no stage directions)"
 
 
@@ -513,11 +522,11 @@ SHOT_VIEW = (", \"view\" (the camera view of this shot, one of: front (the subje
 VIEWS = ("front", "side", "rear", "other")
 
 
-def shot_format(video=True, narrated=True, speakers=None, emotions=None, views=False):
+def shot_format(video=True, narrated=True, speakers=None, emotions=None, views=False, about=False):
     """The fields a shot needs: always scene and caption; a motion line only for a video; a narration line only for a narrated video; and, only when several narrators were asked for, who speaks the line and how."""
     who = ((f", \"speaker\" (who says this line, one of: {', '.join(speakers)}; they trade lines like a conversation, reacting to each other, and the same one never speaks three lines in a row)" if speakers else "")
            + (f", \"emotion\" (how this line is delivered, one of: {', '.join(emotions)})" if speakers and emotions else "")) if narrated else ""
-    return SHOT_HEAD + (SHOT_MOTION if video else "") + (SHOT_NARRATION if narrated else "") + who + (SHOT_VIEW if views else "") + "."
+    return SHOT_HEAD + (SHOT_MOTION if video else "") + (SHOT_ABOUT if narrated and about else "") + (SHOT_NARRATION if narrated else "") + who + (SHOT_VIEW if views else "") + "."
 
 
 SHOT_FORMAT = shot_format()
@@ -547,7 +556,8 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators]; emotions = list((cfg.get("emotions") or {}))
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
-    fmt = shot_format(is_video, narrated, speakers, emotions, views_on)
+    about_on = narrated and an.get("kind") == "explainer"               # a fact-based narrated piece: each line must name its subject (a story's narration serves its plot)
+    fmt = shot_format(is_video, narrated, speakers, emotions, views_on, about_on)
     names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
            f"Decisions already made: {json.dumps(dec['decisions'], ensure_ascii=False)}\nStyle bible: {json.dumps(dec['style'], ensure_ascii=False)}\nRecurring elements: {json.dumps(dec.get('recurring', []), ensure_ascii=False)}\n"
@@ -573,7 +583,8 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
             o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
                 f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}"
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
-                    f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "") + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers))
+                    f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
             ids = ids + extra
@@ -593,7 +604,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
                                        an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room))
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
-        out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("speaker", "emotion") if narrators else ()) if k2 in o},
+        out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if narrators else ()) if k2 in o},
                     **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], "style": composed["style"], "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
         if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {})}))          # the picture can be drawn now

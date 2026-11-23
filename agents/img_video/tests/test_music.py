@@ -37,7 +37,8 @@ class Library(unittest.TestCase):
 
     def test_no_directory_no_manifest_or_a_broken_manifest_is_an_empty_library(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(music.load_library(CFG), []); self.assertEqual(music.load_library(cfg_with_lib(Path(d) / "nothing")), [])
+            bare = copy.deepcopy(CFG); bare.pop("music", None)                                       # the shipped config points at the real library, which exists now
+            self.assertEqual(music.load_library(bare), []); self.assertEqual(music.load_library(cfg_with_lib(Path(d) / "nothing")), [])
             root = Path(d) / "m"; root.mkdir(); (root / "manifest.json").write_text("{not json"); self.assertEqual(music.load_library(cfg_with_lib(root)), [])
 
     def test_a_missing_library_stops_the_job_with_a_message_that_says_what_to_run(self):
