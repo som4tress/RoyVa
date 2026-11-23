@@ -10,7 +10,7 @@ MAX_NARRATORS = 3
 
 
 def norm_narrators(raw):
-    """The director's `narrators` answer -> [{id, label, gender}], or [] when it does not name at least two distinct narrators with a known gender (then nothing changes)."""
+    """The director's `narrators` answer -> [{id, label, gender}] (one to three distinct narrators with a known gender), or [] when it names none (then nothing changes: the default voice)."""
     out, seen = [], set()
     for x in raw if isinstance(raw, list) else []:
         if not isinstance(x, dict) or str(x.get("gender") or "").strip().lower() not in GENDERS: continue
@@ -18,7 +18,7 @@ def norm_narrators(raw):
         nid = re.sub(r"[^a-z0-9_]+", "_", str(x.get("id") or label).lower()).strip("_")
         if not nid or nid in seen: continue
         seen.add(nid); out.append({"id": nid, "label": label or nid, "gender": str(x["gender"]).strip().lower()})
-    return out[:MAX_NARRATORS] if len(out) >= 2 else []
+    return out[:MAX_NARRATORS]
 
 
 def emotion_params(emotions, name, exaggeration, cfg_weight):

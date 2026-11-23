@@ -20,7 +20,7 @@ class Format(unittest.TestCase):
         self.assertNotIn('"about"', director.shot_format(True, False, None, None, False, True))            # a silent video has no narration to check
 
     def test_the_wording_is_generic(self):
-        for word in ("news", "headline of", "politic", "nvidia", "trump"): self.assertNotIn(word, director.SHOT_ABOUT.lower().replace("as a headline would name it", ""))
+        for word in ("news", "headline", "politic", "nvidia", "trump", "journal", "report"): self.assertNotIn(word, director.SHOT_ABOUT.lower())
 
 
 class Check(unittest.TestCase):

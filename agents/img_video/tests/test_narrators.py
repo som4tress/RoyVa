@@ -51,9 +51,14 @@ class Normalizing(unittest.TestCase):
         got = voices.norm_narrators([{"id": "Ana!", "label": "Ana", "gender": "Female"}, {"label": "Ben the anchor", "gender": "MALE"}])
         self.assertEqual([(x["id"], x["gender"]) for x in got], [("ana", "female"), ("ben_the_anchor", "male")])
 
-    def test_fewer_than_two_valid_narrators_means_the_old_single_voice(self):
-        for raw in (None, [], "x", [{"label": "Ana", "gender": "female"}], [{"label": "A", "gender": "robot"}, {"label": "B", "gender": "female"}], [{"id": "a", "gender": "male"}, {"id": "a", "gender": "male"}]):
+    def test_no_valid_narrator_means_the_old_single_voice(self):
+        for raw in (None, [], "x", [{"label": "A", "gender": "robot"}], [{"label": "Ana"}]):
             self.assertEqual(voices.norm_narrators(raw), [], raw)
+
+    def test_one_valid_narrator_is_kept_so_that_a_voice_can_be_asked_for_by_gender(self):
+        self.assertEqual([(x["id"], x["gender"]) for x in voices.norm_narrators([{"label": "Ana, news reader", "gender": "female"}])], [("ana_news_reader", "female")])
+        self.assertEqual(len(voices.norm_narrators([{"label": "A", "gender": "robot"}, {"label": "B", "gender": "female"}])), 1)                  # the invalid one is dropped
+        self.assertEqual(len(voices.norm_narrators([{"id": "a", "gender": "male"}, {"id": "a", "gender": "male"}])), 1)                            # duplicates collapse
 
     def test_at_most_three_narrators(self):
         raw = [{"id": f"n{i}", "label": f"N{i}", "gender": "male" if i % 2 else "female"} for i in range(6)]
@@ -114,10 +119,16 @@ class DirectorWithNarrators(unittest.TestCase):
         an = [u for s, u in seen if "before anything is drawn. First" in s][0]
         self.assertIn(director.NARRATORS_CLAUSE, an); self.assertEqual(H(an.replace(director.NARRATORS_CLAUSE, "").replace(director.MUSIC_CLAUSE, "")), OLD_NARRATED_ANALYZE_HASH)
 
-    def test_one_narrator_or_none_keeps_the_old_shape(self):
-        for raw in ([], [TWO_NARRATORS[0]], None):
+    def test_no_narrators_keeps_the_old_shape(self):
+        for raw in ([], None):
             dr = direct(raw, CFG, speakers=("ana",)); self.assertNotIn("narrators", dr)
             self.assertTrue(all("speaker" not in s and "emotion" not in s for s in dr["shots"]), raw)
+
+    def test_one_narrator_sets_the_voice_by_gender_without_speakers_or_turns(self):
+        with tempfile.TemporaryDirectory() as t:
+            seen = []; dr = direct([TWO_NARRATORS[0]], cfg_with_refs(t), seen)
+        self.assertEqual([(n["id"], n["gender"]) for n in dr["narrators"]], [("ana", "female")]); self.assertTrue(all("speaker" not in s and "emotion" not in s for s in dr["shots"]))
+        shot = [u for s, u in seen if "ONE shot" in s][0]; self.assertNotIn('"speaker"', shot); self.assertNotIn("taking turns", shot); self.assertIn("Ana, the female anchor", shot)
 
     def test_a_missing_voice_pool_stops_the_job_before_anything_is_drawn(self):
         cfg = copy.deepcopy(CFG); cfg["voice"] = dict(cfg["voice"], refs_dir="/nonexistent/refs")
@@ -140,6 +151,11 @@ class StoryboardWithNarrators(unittest.TestCase):
             self.assertTrue(s1["voice_ref"].endswith("female.wav") and s2["voice_ref"].endswith("male.wav"))
             self.assertEqual((s1["exaggeration"], s1["cfg_weight"]), (0.35, 0.6)); self.assertEqual((s2["exaggeration"], s2["cfg_weight"]), (CFG["voice"]["exaggeration"], CFG["voice"]["cfg_weight"]))
             self.assertEqual([x["id"] for x in sb["narrators"]], ["ana", "ben"])
+
+    def test_one_narrator_gives_every_shot_that_gender_s_reference(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = cfg_with_refs(t); sb = self.build(cfg, [TWO_NARRATORS[0]], [{"motion": "m", "narration": "n1"}, {"motion": "m", "narration": "n2"}])
+            self.assertTrue(all(s["voice_ref"].endswith("female.wav") for s in sb["shots"])); self.assertEqual([n["id"] for n in sb["narrators"]], ["ana"])
 
     def test_without_narrators_the_storyboard_is_the_old_one(self):
         sb = self.build(CFG, None, [{"motion": "m1", "narration": "n1"}, {"motion": "m2", "narration": "n2"}])
