@@ -385,7 +385,7 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
@@ -397,6 +397,8 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
         if narration and (not _s(o, "narration") or len(o["narration"]) > int(budget * SLACK)): return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
+        if narration and speakers and prev_speakers and len(prev_speakers) >= 2 and prev_speakers[-1] == prev_speakers[-2] == o.get("speaker") and "run" not in asked:       # the narrators trade lines: no third line in a row for one of them (asked once)
+            asked.add("run"); return f"the narrators trade lines: {o['speaker']} already spoke the last two lines, so give this one to another narrator (and write it for them)"
         if narration and about:                                            # the line must name what it is about, so that someone who has seen nothing else can follow it
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
@@ -556,7 +558,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators]; emotions = list((cfg.get("emotions") or {}))
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
-    about_on = narrated and an.get("kind") == "explainer"               # a fact-based narrated piece: each line must name its subject (a story's narration serves its plot)
+    about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or bool(p.get("needs_web")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
     fmt = shot_format(is_video, narrated, speakers, emotions, views_on, about_on)
     names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
@@ -584,7 +586,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None):
                 f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}"
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on))
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:]))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
             ids = ids + extra

@@ -46,7 +46,7 @@ class Check(unittest.TestCase):
         self.assertIsNone(director._shot_check(100)({**OK, "narration": "They did it."})); self.assertIsNone(director._shot_check(100, None, True, True, None, False)({**OK, "narration": "They did it."}))
 
 
-def run(kind, narrated=True, video_on=True, shots=2, lines=None):
+def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False):
     """Runs the director; the writer answers each shot with the next of `lines` (a list of (about, narration) tries per shot) and is sent back by the check. Returns (direction, number of writer calls, prompts)."""
     seen = []; base = make_fake(ONE, [["harry"]] * shots, seen); calls = []
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
@@ -62,7 +62,7 @@ def run(kind, narrated=True, video_on=True, shots=2, lines=None):
         return dict(o, kind=kind) if "before anything is drawn. First" in system else o
     with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
         job = Job.create(d, {"query": "q", "count": shots, "aspect": "16:9", "video": video_on})
-        job.write("plan.json", {"count": shots, "needs_web": False, "research_questions": [], "tone": "t", "narrated": narrated}); job.write("research.json", [])
+        job.write("plan.json", {"count": shots, "needs_web": needs_web, "research_questions": [], "tone": "t", "narrated": narrated}); job.write("research.json", [])
         director.direct(job, CFG, CAPS); return job.read("direction.json"), calls, [u for s, u in seen if "ONE shot" in s]       # only the shot prompts
 
 
@@ -76,6 +76,71 @@ class Flow(unittest.TestCase):
         for kind, narrated, video_on in (("story", True, True), ("mood", True, True), ("explainer", False, True), ("explainer", True, False)):
             dr, _, prompts = run(kind, narrated, video_on, lines={1: [(None, "They did it.")], 2: [(None, "They did it.")]})
             self.assertTrue(all('"about"' not in p for p in prompts), (kind, narrated, video_on)); self.assertTrue(all("about" not in s for s in dr["shots"]))
+
+
+class Gate(unittest.TestCase):
+    def test_a_piece_built_from_researched_material_names_its_subject_whatever_kind_the_writer_calls_it(self):
+        for kind in ("story", "mood", "explainer"):
+            dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]})
+            self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
+
+    def test_a_story_without_researched_material_is_untouched(self):
+        dr, _, prompts = run("story", needs_web=False, lines={1: [(None, "They did it.")], 2: [(None, "They did it.")]})
+        self.assertTrue(all('"about"' not in p for p in prompts)); self.assertTrue(all("about" not in s for s in dr["shots"]))
+
+    def test_an_explainer_without_research_still_names_its_subject_as_before(self):
+        _, _, prompts = run("explainer", needs_web=False, lines={1: [("Light", "Light bends.")], 2: [("Rain", "Rain falls.")]}); self.assertTrue(all('"about"' in p for p in prompts))
+
+
+class Switch(unittest.TestCase):
+    def test_the_config_switch_turns_the_subject_check_off(self):
+        cfg, _ = config.load(); self.assertIs(cfg["director"]["narration_subject"], True)
+        off = __import__("copy").deepcopy(CFG); off["director"] = dict(off.get("director") or {}, narration_subject=False)
+        with mock.patch.object(director, "CFG", off, create=True): pass
+        seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            if "ONE shot" in system:
+                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "They did it."}; assert check(o) is None; return o
+            o = base(c, system, user, temperature, max_tokens, check, attempts); return dict(o, kind="explainer") if "before anything is drawn. First" in system else o
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": True, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
+            director.direct(job, off, CAPS)
+        self.assertTrue(seen and all('"about"' not in u for u in seen))
+
+
+class Alternation(unittest.TestCase):
+    def chk(self, prev, **kw): return director._shot_check(100, None, True, True, ["ben", "ana"], False, prev, **kw)
+
+    def test_a_third_line_in_a_row_for_the_same_narrator_is_sent_back_once(self):
+        c = self.chk(["ben", "ben"]); line = {**OK, "narration": "x", "speaker": "ben"}
+        self.assertIn("another narrator", c(line)); self.assertIsNone(c(line))                      # once; then the answer stands
+
+    def test_another_narrator_or_a_different_previous_pair_passes(self):
+        self.assertIsNone(self.chk(["ben", "ben"])({**OK, "narration": "x", "speaker": "ana"})); self.assertIsNone(self.chk(["ben", "ana"])({**OK, "narration": "x", "speaker": "ben"})); self.assertIsNone(self.chk([])({**OK, "narration": "x", "speaker": "ben"}))
+        self.assertIsNone(self.chk(["ben"])({**OK, "narration": "x", "speaker": "ben"}))             # only two in a row are allowed, a third is not
+
+    def test_without_narrators_there_is_no_such_check(self):
+        self.assertIsNone(director._shot_check(100, None, True, True, None, False, ["ben", "ben"])({**OK, "narration": "x"}))
+
+    def test_in_the_director_the_run_of_one_narrator_is_broken(self):
+        import copy
+        from test_narrators import TWO_NARRATORS, cfg_with_refs
+        calls = []
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            if "before anything is drawn. First" in system:
+                o = {"kind": "explainer", "intent": "i", "audience": "a", "characters": [], "rules": ["r"], "open_details": ["d"], "title": "T", "narration_voice": "a neutral narrator", "narrators": TWO_NARRATORS, "shot_list": [{"topic": f"t{i}", "purpose": "p", "characters": []} for i in range(1, 5)]}
+                assert check(o) is None; return o
+            if "ONE shot" in system:
+                k = int(user.split("Now shot ")[1].split(" of")[0])
+                for who in ("ben", "ana"):
+                    calls.append((k, who)); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "Nvidia fell.", "about": "Nvidia", "speaker": who, "emotion": "dry"}
+                    if check(o) is None: return o
+                raise AssertionError("no answer passed")
+            return make_fake([], [[]] * 4)(c, system, user, temperature, max_tokens, check, attempts)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
+            job = Job.create(d, {"query": "q", "count": 4, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 4, "needs_web": True, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
+            director.direct(job, cfg_with_refs(d), CAPS); seq = [s["speaker"] for s in job.read("direction.json")["shots"]]
+        self.assertEqual(seq, ["ben", "ben", "ana", "ben"]); self.assertEqual(calls, [(1, "ben"), (2, "ben"), (3, "ben"), (3, "ana"), (4, "ben")])
 
 
 if __name__ == "__main__":
