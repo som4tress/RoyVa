@@ -80,6 +80,11 @@ for set in "${@:-5b}"; do
   int8) I8=https://huggingface.co/Winnougan/Wan2.2-INT8-Convrot/resolve/main
       get $I8/wan2.2_i2v_high_noise_14B_int8_convrot.safetensors diffusion_models wan2.2_i2v_high_noise_14B_int8_convrot.safetensors
       get $I8/wan2.2_i2v_low_noise_14B_int8_convrot.safetensors diffusion_models wan2.2_i2v_low_noise_14B_int8_convrot.safetensors ;;
+  t2v) T=https://huggingface.co/FartingBackwards/wan2.2-t2v-14B-int8-convrot/resolve/main; LD=https://huggingface.co/lightx2v/Wan2.2-Distill-Loras/resolve/main        # text-to-video test: INT8 ConvRot pair (14.5 GB each) + the matching 4-step LoRAs (0.6 GB each)
+      get $T/wan2.2_t2v_high_noise_14B_int8_convrot.safetensors diffusion_models wan2.2_t2v_high_noise_14B_int8_convrot.safetensors
+      get $T/wan2.2_t2v_low_noise_14B_int8_convrot.safetensors diffusion_models wan2.2_t2v_low_noise_14B_int8_convrot.safetensors
+      get $LD/wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors loras wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors
+      get $LD/wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors loras wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors ;;
   int8te) get https://huggingface.co/Winnougan/Wan2.2-INT8-Convrot/resolve/main/umt5_xxl_int8_convrot.safetensors text_encoders umt5_xxl_int8_convrot.safetensors ;;
   qwen21) Q=https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main
       get $Q/diffusion_models/qwen_image_2.1_int8_convrot.safetensors diffusion_models qwen_image_2.1_int8_convrot.safetensors
