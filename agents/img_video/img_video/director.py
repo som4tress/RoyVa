@@ -40,7 +40,7 @@ SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) m
 
 
 REF_CLAUSE = "Only the people come from the references."      # short on purpose: the photos give the people, never the scene
-PORTRAIT_CLAUSE = "Only the subjects come from the references; their pose and the camera angle follow the scene."           # for a subject drawn once as a portrait (not a user's photo)
+PORTRAIT_CLAUSE = "Only the subjects come from the references, each drawn once; their pose and the camera angle follow the scene, never the layout of the sheet."           # for a subject drawn once as a portrait (not a user's photo)
 REF_TAG = " (right in reference image 1)"                          # the longest tag after a photo person's name in a picture prompt
 
 

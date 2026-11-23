@@ -11,7 +11,7 @@ from img_video.jobs import Job
 from test_director_cast import CAPS, CFG, ONE, TWO, make_fake
 from test_reference_photo import COUPLE, photo
 
-PORTRAIT_CLAUSE = "Only the subjects come from the references; their pose and the camera angle follow the scene."
+PORTRAIT_CLAUSE = "Only the subjects come from the references, each drawn once; their pose and the camera angle follow the scene, never the layout of the sheet."
 
 
 def cfg_with(**pipeline_over):
