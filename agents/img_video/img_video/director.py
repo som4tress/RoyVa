@@ -65,14 +65,14 @@ def set_master(cfg, an, dec, taken, n):
     if not an.get("set") or not fixed_set_on(cfg, n): return None
     look = portrait_look(dec["style"].get("look", ""))
     return {"number": taken + 1, "id": "set", "name": "the set", "set": True,
-            "prompt": f"{an['set'].rstrip('. ')}. No people, any screens show a plain blue glow. Seen from a fixed camera, soft even light, sharp focus" + (f", {look}" if look else "")}
+            "prompt": f"{an['set'].rstrip('. ')}. No people, any screens are switched off. Seen from a fixed camera, soft even light, sharp focus" + (f", {look}" if look else "")}
 
 
 def with_set(order, clause, set_no, max_refs=2):
     """What a shot's reference list and clause become when the piece has a fixed set: the room is the last reference of the picture ("reference image k"), added only while the measured cap of two references per picture allows it.
     Returns (references to send, clause); unchanged when there is no set or no room for it."""
     if not set_no or len(order) >= max_refs: return order, clause
-    k = len(order) + 1; room = f"Reference image {k} is the room: keep its walls, furniture and background."
+    k = len(order) + 1; room = f"Reference image {k} is the room: keep its layout, desk and furniture; any screens or boards in it show what the scene describes."
     return order + [set_no], (clause + " " + room if clause else room)
 
 
@@ -538,7 +538,7 @@ MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a
                 "for every other request null)")
 FIXED_PLACE = ("The whole piece happens in one fixed place that is shown in a reference picture and does not change: the setting says the same place in the same words as the earlier shots, and only what this shot needs differs "
                "(what people do, what any screens or boards show, the framing). ")
-SET_CLAUSE = (", \"set\" (ONLY when the whole piece takes place in ONE unchanging place seen from a camera that does not travel, such as a studio, a desk, a classroom or a stage: a description of the empty place itself, "
+SET_CLAUSE = (", \"set\" (ONLY when the whole piece takes place in ONE unchanging place seen from a camera that does not travel, for example when the request puts its speakers or subject in one studio, room, desk, classroom or stage and nothing says they go anywhere else: a description of the empty place itself, "
               "its walls, furniture, equipment and light, in at most 40 words and without any person in it; when the piece moves between places, follows travel or shows different locations: an empty string)")
 NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per speaking voice the request asks for, whether it is heard as a voice-over or spoken by someone shown on screen. When the request asks for particular speakers, such as a female narrator, "
                     "a woman news reader, a male anchor, two anchors, or a host and a guest, list every one of them: [{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}]. "
