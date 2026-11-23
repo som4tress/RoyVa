@@ -7,13 +7,18 @@
 #   ! bash ~/RoyVa/scripts/remote/acestep.sh song       (Leo song with vocals, 2 variants; same GPU rule)
 #   ! bash ~/RoyVa/scripts/remote/acestep.sh audit      (read-only: what lives off the stripe: model folders, docker images)
 #   ! bash ~/RoyVa/scripts/remote/acestep.sh stripe     (copies ACE checkpoints to /mnt/models/acestep and rebuilds its venv there; resumable; deletes nothing)
+#   ! bash ~/RoyVa/scripts/remote/acestep.sh library    (one-time: 12 instrumental mood tracks of 120 s for the pipeline's music step; same GPU rule)
+#   ! bash ~/RoyVa/scripts/remote/acestep.sh fetch-library   (copies them to ~/RoyVa/runtime/music/)
 #   ! bash ~/RoyVa/scripts/remote/acestep.sh fetch      (copies the generated wavs to ~/RoyVa/runtime/music-audition/)
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-check}" in
+  fetch-library)
+    mkdir -p "$HOME/RoyVa/runtime/music"
+    rsync -av "${BOX_SSH}:acestep/out/library/" "$HOME/RoyVa/runtime/music/" ;;
   fetch)
     mkdir -p "$HOME/RoyVa/runtime/music-audition"
     rsync -av "${BOX_SSH}:acestep/out/" "$HOME/RoyVa/runtime/music-audition/" ;;
-  check|install|audition|song|stripe|audit)
+  check|install|audition|song|library|stripe|audit)
     ssh ${BOX_SSH} "bash -s $1" < "$D/acestep-remote.sh" ;;
-  *) echo "usage: acestep.sh check|install|audition|song|stripe|audit|fetch"; exit 2 ;;
+  *) echo "usage: acestep.sh check|install|audition|song|library|stripe|audit|fetch|fetch-library"; exit 2 ;;
 esac

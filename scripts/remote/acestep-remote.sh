@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs ON the 3090 box (fed through `ssh ... bash -s <mode>` by acestep.sh). Do NOT source _box.sh here.
 # ACE-Step 1.5 music audition. Everything lives in ~/acestep (own folder, own venv); ComfyUI, its container and the stripe are not touched.
-# Modes:  check | install | audition | song | stripe | audit
+# Modes:  check | install | audition | song | library | stripe | audit
 # Facts used (from the project's own docs, read 2026-11-22; nothing here has been run yet):
 #   Python 3.11-3.12, installer uv (`uv sync`), repo github.com/ACE-Step/ACE-Step-1.5, checkpoints via `uv run acestep-download`
 #   (main bundle ~10 GB: vae, Qwen3-Embedding-0.6B, acestep-v15-turbo 2B, acestep-5Hz-lm-1.7B), Python API generate_music().
@@ -231,11 +231,66 @@ audit() {
   else echo "docker not found for this user"; fi
 }
 
+library() {
+  # One-time batch: a small library of instrumental tracks, one per mood, for the music step of the pipeline (picked locally by mood; no GPU or ssh at run time).
+  [ -d "$REPO" ] && [ -d "$CK" ] || { echo "STOP: run install first"; exit 1; }
+  used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits </dev/null | head -1 | tr -dc '0-9')
+  echo "GPU in use: ${used} MiB"
+  if [ "${used:-0}" -gt 14000 ]; then echo "STOP: ${used} MiB of the GPU are in use. I will not kill anything."; exit 1; fi
+  mkdir -p "$OUT/library"
+  cat > "$A/library.py" <<'PY'
+import json, os, sys, time, datetime
+import torch
+from acestep.handler import AceStepHandler
+from acestep.llm_inference import LLMHandler
+from acestep.inference import GenerationParams, GenerationConfig, generate_music
+
+root, ck, out = sys.argv[1], sys.argv[2], sys.argv[3]
+SECONDS = 120
+# id, description (what the pipeline matches a request's mood against), tempo, prompt (mood, instruments, tempo: never an artist or a song name; instrumental only)
+MOODS = [
+  ("upbeat_news", "upbeat punchy news-bumper feel, playful and confident, good for satire or a news roundup", 118, "upbeat punchy instrumental, bright synth stabs and tight drums, confident and playful, news-bumper energy, driving groove, comedic"),
+  ("playful_comedy", "light, quirky and funny, pizzicato and woodwinds", 108, "playful comedic instrumental, pizzicato strings and bouncy woodwinds, quirky and light-hearted, mischievous"),
+  ("romantic", "romantic and tender, soft piano and strings, slow waltz feel", 72, "romantic instrumental, soft solo piano with warm strings, slow waltz feel, gentle and tender, spacious, no drums"),
+  ("whimsical_magic", "magical and whimsical, celesta and light strings, adventurous", 100, "whimsical magical instrumental, celesta and light strings, playful and adventurous, mysterious but warm, light pizzicato"),
+  ("tense_mystery", "tense and suspenseful, low cello and sparse piano", 70, "tense mystery instrumental, low cello and sparse piano, slow build, dark and suspenseful, quiet"),
+  ("calm_ambient", "calm and peaceful ambient, pads and gentle guitar", 66, "calm ambient instrumental, soft pads and gentle acoustic guitar, relaxed, peaceful, no drums"),
+  ("epic_cinematic", "big and epic cinematic, heroic orchestra", 90, "epic cinematic instrumental, heroic brass and driving strings, big drums, rising and triumphant"),
+  ("rock_energetic", "energetic rock, driving guitars and drums, fast and loud", 140, "energetic rock instrumental, driving electric guitars and powerful drums, fast and loud, racing energy"),
+  ("sad_melancholic", "sad and melancholic, slow piano and strings", 60, "sad melancholic instrumental, slow solo piano with sustained strings, reflective, sparse, no drums"),
+  ("upbeat_cheerful", "cheerful and friendly, acoustic guitar and light percussion", 112, "upbeat cheerful instrumental, bright acoustic guitar and light percussion, optimistic, friendly, steady groove"),
+  ("dramatic_orchestral", "dramatic orchestral tension and release", 84, "dramatic orchestral instrumental, tense strings and timpani, building intensity, cinematic"),
+  ("spooky_dark", "spooky and dark, eerie textures", 76, "spooky dark instrumental, eerie low drones and sparse bells, creeping and ominous, quiet"),
+]
+t0 = time.time()
+dit = AceStepHandler(); dit.initialize_service(project_root=root, config_path="acestep-v15-turbo", device="cuda")
+llm = LLMHandler(); llm.initialize(checkpoint_dir=ck, lm_model_path="acestep-5Hz-lm-1.7B", backend="pt", device="cuda")
+print(f"models loaded in {time.time() - t0:.1f} s", flush=True)
+man = []
+for mid, desc, bpm, caption in MOODS:
+    t = time.time()
+    p = GenerationParams(caption=caption, lyrics="[Instrumental]", instrumental=True, bpm=bpm, duration=SECONDS, seed=7, thinking=False)
+    c = GenerationConfig(batch_size=1, audio_format="wav", use_random_seed=False)
+    r = generate_music(dit, llm, p, c, save_dir=out)
+    path = r.audios[0]["path"] if r.success and r.audios else None
+    if not path: print("FAILED", mid, flush=True); continue
+    dst = os.path.join(out, mid + ".wav"); os.replace(path, dst)
+    man.append({"id": mid, "file": mid + ".wav", "mood": desc, "tempo_bpm": bpm, "seconds": SECONDS, "prompt": caption, "source": "ACE-Step 1.5 (MIT licence), generated " + datetime.date.today().isoformat(), "vocals": False})
+    print(mid, round(time.time() - t, 1), "s", flush=True)
+json.dump(man, open(os.path.join(out, "manifest.json"), "w"), indent=1)
+print("library of", len(man), "tracks written", flush=True)
+PY
+  cd "$REPO" || exit 1
+  uv run python "$A/library.py" "$REPO" "$CK" "$OUT/library" </dev/null 2>&1 | tee "$A/library.log" | grep -E "models loaded|s$|FAILED|library of|Traceback|Error"
+  ls "$OUT/library" | head -20
+}
+
 case "$MODE" in
   check) check ;;
   install) install 2>&1 | tee -a "$A/install.log" ;;
   audition) audition ;;
   song) song ;;
+  library) library ;;
   stripe) stripe 2>&1 | tee -a "$A/stripe.log" ;;
   audit) audit ;;
   *) echo "usage: bash -s check|install|audition"; exit 2 ;;
