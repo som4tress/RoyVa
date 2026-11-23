@@ -40,7 +40,7 @@ SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) m
 
 
 REF_CLAUSE = "Only the people come from the references."      # short on purpose: the photos give the people, never the scene
-PORTRAIT_CLAUSE = "Only the subjects come from the references."           # for a subject drawn once as a portrait (not a user's photo)
+PORTRAIT_CLAUSE = "Only the subjects come from the references; their pose and the camera angle follow the scene."           # for a subject drawn once as a portrait (not a user's photo)
 REF_TAG = " (right in reference image 1)"                          # the longest tag after a photo person's name in a picture prompt
 
 
@@ -63,10 +63,13 @@ def portrait_subjects(cfg, req, an, dec, n):
     uses = collections.Counter(i for sh in an.get("shot_list", [])[:n] for i in (sh.get("characters") or []))
     cand = [c for c in dec.get("cast") or [] if not c.get("photo") and uses[c["id"]] >= 2 and c.get("appearance")]
     cand = sorted(cand, key=lambda c: -uses[c["id"]])[:max(0, int(pc.get("max_portraits", 4)))]
-    out, first = [], len(req.get("references") or []) + 1
-    for k, c in enumerate(cand, first):
-        c.update(photo=True, photos=[k], pointers={k: ""}, looks={k: c["appearance"]}, portrait=True)
-        out.append({"number": k, "id": c["id"], "name": c["name"], "prompt": portrait_prompt(c, dec["style"].get("look", ""))})
+    per = min(3, max(1, int(pc.get("sheet_subjects", 2)))) if pc.get("portrait_layout", "sheet") == "sheet" else 1       # "sheet": several subjects side by side in ONE reference picture, "separate": one picture each
+    out, look = [], dec["style"].get("look", "")
+    for n, i in enumerate(range(0, len(cand), per), len(req.get("references") or []) + 1):
+        grp = cand[i:i + per]; sides = SIDES[len(grp)]
+        for c, side in zip(grp, sides): c.update(photo=True, photos=[n], pointers={n: side}, looks={n: c["appearance"]}, portrait=True)             # like two people in one photo: a pointer says who is where
+        out.append({"number": n, "id": grp[0]["id"], "ids": [c["id"] for c in grp], "name": " and ".join(c["name"] for c in grp), "names": [c["name"] for c in grp],
+                    "prompt": portrait_prompt(grp[0], look) if len(grp) == 1 else sheet_prompt(grp, look)})
     return out
 
 
@@ -82,7 +85,19 @@ def portrait_look(look):
 def portrait_prompt(c, look=""):
     """The subject's own words (the same ones every shot uses) on a plain background, facing the camera and sharp, in the video's look: nothing of a scene that could leak into later pictures. The framing fits any subject (a person, an animal, a car): close enough to see the face or the main details."""
     look = portrait_look(look)
-    return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, facing the camera, framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else "")
+    return f"{c['name']}: {c['appearance'].strip().rstrip('.')}. Plain neutral studio background, centered, in a relaxed three-quarter view turned slightly toward the camera, framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else "")
+
+
+SIDES = {1: ("",), 2: ("left", "right"), 3: ("left", "center", "right")}
+
+
+def sheet_prompt(subs, look=""):
+    """Several subjects side by side in one reference picture (each is then found by its side, like two people in one photo): their own words, their places, a relaxed three-quarter view so that the later pictures are not all front views."""
+    look = portrait_look(look); sides = SIDES[len(subs)]
+    who = " ".join(f"{c['name']}: {c['appearance'].strip().rstrip('.')}." for c in subs)
+    where = ", ".join(f"{c['name']} on the {s}" for c, s in zip(subs[:-1], sides)) + f" and {subs[-1]['name']} on the {sides[-1]}"
+    return (f"{who} Side by side: {where}, each fully visible with space between them. Plain neutral studio background, each in a relaxed three-quarter view turned slightly toward the camera, "
+            "framed close enough to show their face or main details, soft even light, sharp focus" + (f", {look}" if look else ""))
 
 
 def ref_label(name, number, pointer=""):

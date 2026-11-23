@@ -102,6 +102,8 @@ warm_pictures = true                 # load the picture model on the 3090 while 
 stream_pictures = true             # draw pictures while the director is still writing the next shots (only when the pictures are drawn on the 3090: this machine's GPU would compete with the writer)
 subject_portraits = true            # a recurring subject with no photo is drawn ONCE as a plain portrait, which is then the reference for every picture that shows them (same path as a user's photos); false = every picture draws them from words alone
 max_portraits = 4                      # most portraits drawn per job (the most used subjects first)
+portrait_layout = "sheet"               # "sheet": the subjects are drawn side by side in ONE reference picture (a picture then carries one reference instead of two, about 5 s each); "separate": one portrait per subject
+sheet_subjects = 2                     # most subjects on one sheet (a picture carries at most max_refs_per_picture sheets)
 
 [director]
 style_share = 0.25                      # share of the prompt cap the style line may use (the rest goes to the scene and the no-text clause)
