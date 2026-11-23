@@ -46,13 +46,16 @@ class Check(unittest.TestCase):
         self.assertIsNone(director._shot_check(100)({**OK, "narration": "They did it."})); self.assertIsNone(director._shot_check(100, None, True, True, None, False)({**OK, "narration": "They did it."}))
 
 
+DEFAULT_LINES = ["Things happened.", "Another matter arose later.", "Finally a closing thought arrived.", "Nobody expected the ending."]      # distinct: a repeated line is asked about once
+
+
 def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False):
     """Runs the director; the writer answers each shot with the next of `lines` (a list of (about, narration) tries per shot) and is sent back by the check. Returns (direction, number of writer calls, prompts)."""
     seen = []; base = make_fake(ONE, [["harry"]] * shots, seen); calls = []
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if "ONE shot" in system:
             seen.append((system, user)); k = int(user.split("Now shot ")[1].split(" of")[0]); calls.append(k)
-            for about, narration in (lines or {}).get(k, [("Things", "Things happened.")]):
+            for about, narration in (lines or {}).get(k, [("Things", DEFAULT_LINES[(k - 1) % 4])]):
                 o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": narration}
                 if about is not None: o["about"] = about
                 err = check(o) if check else None
@@ -74,7 +77,7 @@ class Flow(unittest.TestCase):
 
     def test_stories_moods_silent_videos_and_picture_sets_never_ask_for_it(self):
         for kind, narrated, video_on in (("story", True, True), ("mood", True, True), ("explainer", False, True), ("explainer", True, False)):
-            dr, _, prompts = run(kind, narrated, video_on, lines={1: [(None, "They did it.")], 2: [(None, "They did it.")]})
+            dr, _, prompts = run(kind, narrated, video_on, lines={1: [(None, "They did it.")], 2: [(None, "Then they left.")]})
             self.assertTrue(all('"about"' not in p for p in prompts), (kind, narrated, video_on)); self.assertTrue(all("about" not in s for s in dr["shots"]))
 
 
@@ -85,7 +88,7 @@ class Gate(unittest.TestCase):
             self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
 
     def test_a_story_without_researched_material_is_untouched(self):
-        dr, _, prompts = run("story", needs_web=False, lines={1: [(None, "They did it.")], 2: [(None, "They did it.")]})
+        dr, _, prompts = run("story", needs_web=False, lines={1: [(None, "They did it.")], 2: [(None, "Then they left.")]})
         self.assertTrue(all('"about"' not in p for p in prompts)); self.assertTrue(all("about" not in s for s in dr["shots"]))
 
     def test_an_explainer_without_research_still_names_its_subject_as_before(self):
@@ -100,7 +103,7 @@ class Switch(unittest.TestCase):
         seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "ONE shot" in system:
-                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "They did it."}; assert check(o) is None; return o
+                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["They did it.", "Then the sun set.", "Crowds gathered nearby.", "Nobody went home."][len(seen) % 4]}; assert check(o) is None; return o
             o = base(c, system, user, temperature, max_tokens, check, attempts); return dict(o, kind="explainer") if "before anything is drawn. First" in system else o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": True, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
@@ -133,7 +136,7 @@ class Alternation(unittest.TestCase):
             if "ONE shot" in system:
                 k = int(user.split("Now shot ")[1].split(" of")[0])
                 for who in ("ben", "ana"):
-                    calls.append((k, who)); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "Nvidia fell.", "about": "Nvidia", "speaker": who, "emotion": "dry"}
+                    calls.append((k, who)); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["Nvidia fell.", "Nvidia rallied later.", "Nvidia gained market share.", "Analysts urged caution about Nvidia."][k - 1], "about": "Nvidia", "speaker": who, "emotion": "dry"}
                     if check(o) is None: return o
                 raise AssertionError("no answer passed")
             return make_fake([], [[]] * 4)(c, system, user, temperature, max_tokens, check, attempts)

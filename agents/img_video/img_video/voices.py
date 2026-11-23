@@ -17,7 +17,7 @@ def norm_narrators(raw):
         label = " ".join(str(x.get("label") or x.get("id") or "").split())[:60]
         nid = re.sub(r"[^a-z0-9_]+", "_", str(x.get("id") or label).lower()).strip("_")
         if not nid or nid in seen: continue
-        seen.add(nid); out.append({"id": nid, "label": label or nid, "gender": str(x["gender"]).strip().lower()})
+        seen.add(nid); out.append({"id": nid, "label": label or nid, "gender": str(x["gender"]).strip().lower(), **({"character": x["character"].strip()} if isinstance(x.get("character"), str) and x["character"].strip() else {})})
     return out[:MAX_NARRATORS]
 
 

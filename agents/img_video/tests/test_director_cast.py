@@ -31,7 +31,7 @@ def make_fake(characters, shot_chars, seen=None, appearance=None):
             o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "slow pan", "narration": "short line"}
         if check:
             err = check(o)
-            if err and "every shot must show" in err: err = check(o)                      # the model keeps its answer; the check asks only once
+            if err and ("every shot must show" in err or "repeats line" in err): err = check(o)                      # the model keeps its answer; the check asks only once
             assert err is None, err
         return o
     return fake

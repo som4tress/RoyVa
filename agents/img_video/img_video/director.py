@@ -54,6 +54,29 @@ def ref_clause(cast, ids):
     return "Only the " + " and ".join(nouns) + (" comes" if len(nouns) == 1 and nouns[0] != "people" else " come") + " from the references."
 
 
+def focus_check(job, cfg, p, req, an, n):
+    """What the big analysis missed on some requests, asked once more in a short call and only for the parts still empty: a fixed set (one unchanging place) and who speaks (a person shown on screen, or a gender the request names).
+    A narrator may carry "character": the id of the person drawn who speaks, so that the cast is written with the same gender. A failed or empty answer changes nothing."""
+    want_set = not an.get("set") and fixed_set_on(cfg, n); want_nar = bool(req.get("video")) and p.get("narrated", True) and not an.get("narrators")
+    if not (want_set or want_nar): return
+    parts = (SET_FOCUS if want_set else "") + (NARRATORS_FOCUS if want_nar else "")
+    chars = [{"id": c["id"], "name": c["name"], "role": c["role"]} for c in an.get("characters") or []]
+    def check(o):
+        if not isinstance(o, dict): return "answer with a JSON object"
+        if "set" in o and not isinstance(o["set"], str): return "set must be a text (empty when there is none)"
+        if "narrators" in o and not isinstance(o["narrators"], list): return "narrators must be a list (empty when there is none)"
+        return None
+    try:
+        o = llm.ask_json(cfg["llm"], "You check what a video request leaves open.", f"Request: {req['query']}\nCharacters the pictures follow: {json.dumps(chars, ensure_ascii=False)}\n\nReturn JSON with these fields: " + parts.strip(", ") + ".", temperature=0.0, max_tokens=800, check=check)
+    except llm.LLMError as e:
+        job.log(f"  focused check skipped: {str(e)[:100]}"); return
+    if want_set and isinstance(o.get("set"), str) and o["set"].strip():
+        an["set"] = " ".join(o["set"].split())[:300]; job.log("  fixed set found by the focused check")
+    if want_nar:
+        nars = voices.norm_narrators(o.get("narrators"))
+        if nars: an["narrators"] = nars; job.log("  narrators found by the focused check: " + ", ".join(f"{x['label']} ({x['gender']})" for x in nars))
+
+
 def fixed_set_on(cfg, n):
     """Whether the director is asked for a fixed set: [pipeline] fixed_set (default on), at least two pictures, and the qwen-image-21 backend on the 3090 (the only one that takes reference pictures)."""
     pc = cfg.get("pipeline") or {}
@@ -385,7 +408,8 @@ def decide(cfg, req, p, an, res, log=None):
         return None
     o = llm.ask_json(cfg["llm"], "You are the director fixing every open detail before the pictures are drawn, so nothing is left for the picture model to guess.",
         f"Request: {req['query']}\nTone: {p['tone']}\nKind: {an.get('kind', 'explainer')}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\nOpen details: {json.dumps(an['open_details'], ensure_ascii=False)}\n"
-        + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "") + "\n"
+        + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "")
+        + (f"Characters who speak (their gender is fixed by their voice; write them as that gender): {json.dumps([{'id': x['character'], 'gender': x['gender']} for x in an.get('narrators') or [] if x.get('character')], ensure_ascii=False)}\n" if any(x.get("character") for x in an.get("narrators") or []) else "") + "\n"
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
         "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
         + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
@@ -408,7 +432,7 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
@@ -426,6 +450,11 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
             if ab and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
+        if narration and prev_lines and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
+            mine = set(re.findall(r"[a-z0-9]+", o["narration"].lower()))
+            for j, old in enumerate(prev_lines, 1):
+                theirs = set(re.findall(r"[a-z0-9]+", str(old).lower()))
+                if mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75: asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
         pre = re.match(r"^\s*([A-Za-z][\w ]{0,24}):\s", o.get("narration") or "") if narration and speakers else None
         if pre and "label" not in asked and any(compose.words(pre.group(1)) and compose.words(pre.group(1)) <= compose.words(sp.replace("_", " ")) for sp in speakers):
             asked.add("label"); return f"the narration is only the words to be spoken: no speaker label like \"{pre.group(1)}:\" (the speaker is a separate field)"
@@ -536,6 +565,11 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
 MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a score or a soundtrack: {\"mood\": the mood and style of the music in a few words, for example \"upbeat and punchy\"}; "
                 "for every other request null)")
+SET_FOCUS = (", \"set\" (does the request put its speakers or subject in ONE unchanging place seen from a camera that does not travel, such as a studio, room, desk, classroom or stage, with nothing saying they go anywhere else? Places that are only talked about or shown on a screen do not count: what counts is where the people and the camera are. "
+             "If yes: a description of the empty place itself, its walls, furniture, equipment and light, in at most 40 words and without any person in it. If the piece moves between places, follows travel or shows different locations: an empty string)")
+NARRATORS_FOCUS = (", \"narrators\" (who speaks. When a person shown on screen speaks, such as a presenter, host, reporter, teacher or anchor, or the request names speakers by gender or role, list each one. A person shown on screen who is asked to report, explain or present something speaks it aloud, so they are a speaker: "
+                   "[{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\" (the gender the request states, or when it states none the gender of the person shown), "
+                   "\"character\": the id of the character shown who speaks, from the list above, or an empty string when the speaker is not shown}]. When the voice-over is neutral, or a character tells their own story in the first person: an empty list)")
 FIXED_PLACE = ("The whole piece happens in one fixed place that is shown in a reference picture and does not change: the setting says the same place in the same words as the earlier shots, and only what this shot needs differs "
                "(what people do, what any screens or boards show, the framing). ")
 SET_CLAUSE = (", \"set\" (ONLY when the whole piece takes place in ONE unchanging place seen from a camera that does not travel, for example when the request puts its speakers or subject in one studio, room, desk, classroom or stage and nothing says they go anywhere else: a description of the empty place itself, "
@@ -617,7 +651,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:]))
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
             ids = ids + extra
@@ -666,6 +700,7 @@ def _direct(job, cfg, caps, feed):
     from . import pipeline
     p, req = job.read("plan.json"), job.state["request"]; res = job.read("research.json"); n = p["count"]; sat = pipeline.policy_text(cfg)
     an = analyze(job, cfg, caps, p, req, res, n, sat)
+    focus_check(job, cfg, p, req, an, n)
     want = None
     if req.get("video"):                                                                       # background music: the request's own words (--music) win over the writer's reading; videos only
         rm = req.get("music"); want = {"mood": " ".join(str(rm.get("mood")).split())} if isinstance(rm, dict) and rm.get("mood") else an.get("music")

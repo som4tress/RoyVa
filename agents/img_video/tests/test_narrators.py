@@ -27,7 +27,7 @@ def fake_with_narrators(narrators, seen=None, speakers=("ana", "ben"), emotion="
         if "ONE shot" in system:
             seen is not None and seen.append((system, user))
             o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "slow pan", "narration": "short line", "speaker": speakers[n[0] % len(speakers)], "emotion": emotion}; n[0] += 1
-            err = check(o) if check else None; assert err is None, err; return o
+            err = check(o) if check else None; err = check(o) if err and "repeats line" in err else err; assert err is None, err; return o
         return base(c, system, user, temperature, max_tokens, check, attempts)
     return fake
 
