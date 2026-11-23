@@ -513,8 +513,9 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
 MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a score or a soundtrack: {\"mood\": the mood and style of the music in a few words, for example \"upbeat and punchy\"}; "
                 "for every other request null)")
-NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per voice the request asks for in the voice-over. When the request asks for particular voices, such as a female narrator, a male narrator, two anchors, or a host and a guest, "
-                    "list every one of them: [{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}]. When the request names no voice, return an empty list)")
+NARRATORS_CLAUSE = (", \"narrators\" (a list with one entry per speaking voice the request asks for, whether it is heard as a voice-over or spoken by someone shown on screen. When the request asks for particular speakers, such as a female narrator, "
+                    "a woman news reader, a male anchor, two anchors, or a host and a guest, list every one of them: [{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}]. "
+                    "A character who is only part of the story and is not asked to speak does not count. When the request names no speaker's role or gender, return an empty list)")
 SHOT_ABOUT = (", \"about\" (what the narration line is about, as the plain name of the thing it concerns: the country, organization, product, event, place or idea; the narration must use these words)")
 SHOT_NARRATION = ", \"narration\" (what the narrator says over this picture; at most {budget} characters; spoken language; no stage directions)"
 
