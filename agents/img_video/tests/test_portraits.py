@@ -162,38 +162,39 @@ class PictureStage(unittest.TestCase):
 
 class CastSheet(unittest.TestCase):
     def sheet(self, chars, shots, **over):
-        return direct(chars, shots, cfg_with(portrait_layout="sheet", **over), llm_fn=neutral_scenes(make_fake(chars, shots)))
+        return direct(chars, shots, cfg_with(portrait_layout="turnaround", **over), llm_fn=neutral_scenes(make_fake(chars, shots)))
 
     def test_two_subjects_share_one_reference_and_every_shot_carries_only_that_one(self):
         dr, it, msgs = self.sheet(TWO, [["harry"], ["harry", "ginny"], ["ginny"]])
         spec = msgs[0][1]; self.assertEqual(len(spec), 1); self.assertEqual((spec[0]["number"], spec[0]["ids"], spec[0]["names"]), (1, ["harry", "ginny"], ["Harry", "Ginny"])); self.assertEqual(spec[0]["name"], "Harry and Ginny")
         self.assertEqual([x["refs"] for x in it["items"]], [[1], [1], [1]])
 
-    def test_each_subject_gets_a_side_as_a_pointer_like_two_people_in_one_photo(self):
+    def test_each_subject_gets_a_row_as_a_pointer_like_two_people_in_one_photo(self):
         dr, it, msgs = self.sheet(TWO, [["harry"], ["harry", "ginny"], ["ginny"]])
-        by = {c["id"]: c for c in dr["cast"]}; self.assertEqual((by["harry"]["photos"], by["harry"]["pointers"]), ([1], {1: "left"} if isinstance(next(iter(by["harry"]["pointers"])), int) else {"1": "left"}))
-        self.assertIn("Harry (left in reference image 1)", it["items"][0]["image_prompt"]); self.assertIn("Ginny (right in reference image 1)", it["items"][2]["image_prompt"])
+        by = {c["id"]: c for c in dr["cast"]}; self.assertEqual((by["harry"]["photos"], by["harry"]["pointers"]), ([1], {1: "top row"} if isinstance(next(iter(by["harry"]["pointers"])), int) else {"1": "top row"}))
+        self.assertIn("Harry (top row in reference image 1)", it["items"][0]["image_prompt"]); self.assertIn("Ginny (bottom row in reference image 1)", it["items"][2]["image_prompt"])
         self.assertIn(PORTRAIT_CLAUSE, it["items"][1]["image_prompt"])
 
-    def test_the_sheet_prompt_has_both_descriptions_their_sides_a_three_quarter_view_and_fits(self):
+    def test_the_sheet_prompt_shows_each_subject_in_a_row_from_the_front_the_side_and_the_back_and_fits(self):
         _, it, msgs = self.sheet(TWO, [["harry"], ["harry", "ginny"], ["ginny"]]); p = msgs[0][1][0]["prompt"]
-        self.assertTrue(p.startswith("Harry: ") and "Ginny: " in p); self.assertIn("Harry on the left", p); self.assertIn("Ginny on the right", p); self.assertIn("three-quarter view", p); self.assertIn("sharp focus", p)
-        self.assertNotIn("upper body", p); self.assertLessEqual(len(p), CFG["limits"]["image_prompt_chars"])
+        self.assertTrue(p.startswith("Reference turnaround sheet")); self.assertIn("Top row: Harry: ", p); self.assertIn("Bottom row: Ginny: ", p)
+        for view in ("front three-quarter view", "side profile", "rear view"): self.assertIn(view, p)
+        self.assertIn("sharp focus", p); self.assertNotIn("upper body", p); self.assertLessEqual(len(p), CFG["limits"]["image_prompt_chars"])
 
     def test_one_subject_gets_a_plain_single_portrait_even_in_sheet_layout(self):
-        _, it, msgs = self.sheet(ONE, [["harry"], ["harry"]]); spec = msgs[0][1]; self.assertEqual(len(spec), 1); self.assertNotIn("Side by side", spec[0]["prompt"]); self.assertEqual(spec[0]["ids"], ["harry"])
+        _, it, msgs = self.sheet(ONE, [["harry"], ["harry"]]); spec = msgs[0][1]; self.assertEqual(len(spec), 1); self.assertIn("One row: Harry: ", spec[0]["prompt"]); self.assertIn("rear view", spec[0]["prompt"]); self.assertEqual(spec[0]["ids"], ["harry"])
         self.assertIn("Harry (reference image 1)", it["items"][0]["image_prompt"])                                    # alone in the picture: no side
 
     def test_more_than_two_subjects_use_more_sheets_two_to_a_sheet(self):
         chars = [{"id": f"c{i}", "name": f"C{i}", "origin": "invented", "role": "r", "main": i == 0} for i in range(3)]; shots = [[f"c{i}" for i in range(3)]] * 3
         fake = neutral_scenes(make_fake(chars, shots, appearance={f"c{i}": f"look {i}" for i in range(3)}))
-        _, it, msgs = direct(chars, shots, cfg_with(portrait_layout="sheet"), llm_fn=fake); spec = msgs[0][1]
+        _, it, msgs = direct(chars, shots, cfg_with(portrait_layout="turnaround"), llm_fn=fake); spec = msgs[0][1]
         self.assertEqual([(x["number"], x["ids"]) for x in spec], [(1, ["c0", "c1"]), (2, ["c2"])]); self.assertTrue(all(sorted(x["refs"]) == [1, 2] for x in it["items"]))
 
     def test_the_sheets_come_after_the_users_photos(self):
         chars = [{"id": "hus", "name": "Husband", "origin": "named", "role": "lead", "main": True, "in": ["1.1"]}, {"id": "w", "name": "Waiter", "origin": "invented", "role": "w"}, {"id": "c", "name": "Cook", "origin": "invented", "role": "c"}]
         shots = [["hus", "w", "c"]] * 3
-        _, it, msgs = direct(chars, shots, cfg_with(portrait_layout="sheet"), photos=[COUPLE], llm_fn=neutral_scenes(make_fake(chars, shots)))
+        _, it, msgs = direct(chars, shots, cfg_with(portrait_layout="turnaround"), photos=[COUPLE], llm_fn=neutral_scenes(make_fake(chars, shots)))
         self.assertEqual([(x["number"], x["ids"]) for x in msgs[0][1]], [(2, ["w", "c"])]); self.assertTrue(all(2 in x["refs"] and 1 in x["refs"] for x in it["items"]))
 
     def test_separate_layout_is_the_portrait_per_subject_of_before(self):
@@ -202,19 +203,19 @@ class CastSheet(unittest.TestCase):
 
 
 class SheetSize(unittest.TestCase):
-    def test_a_sheet_is_wide_enough_for_two_faces_and_a_landscape_picture_keeps_its_size(self):
-        self.assertEqual(pipeline.sheet_size(640, 640), (1024, 640)); self.assertEqual(pipeline.sheet_size(360, 640), (1024, 640)); self.assertEqual(pipeline.sheet_size(640, 360), (640, 360)); self.assertEqual(pipeline.sheet_size(1024, 576), (1024, 576))
+    def test_a_sheet_is_wide_for_three_views_and_one_row_tall_per_subject(self):
+        self.assertEqual([pipeline.sheet_size(n) for n in (1, 2, 3)], [(1280, 384), (1280, 768), (1280, 1152)])
 
     def test_the_stage_draws_a_sheet_at_the_sheet_size_and_a_single_portrait_at_the_picture_size(self):
         sizes = []
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "jobs").mkdir(); job = Job.create(Path(d) / "jobs", {"query": "q", "count": 1, "aspect": "1:1"}); job.write("plan.json", {"count": 1})
             def gen(base, c, prompt, w, h, seed, **kw): sizes.append((prompt[:4], w, h)); return b"P", 0.1
-            ports = [{"number": 1, "id": "a", "ids": ["a", "b"], "name": "A and B", "names": ["A", "B"], "prompt": "Both: x"}, {"number": 2, "id": "c", "ids": ["c"], "name": "C", "names": ["C"], "prompt": "Solo: y"}]
+            ports = [{"number": 1, "id": "a", "ids": ["a", "b"], "name": "A and B", "names": ["A", "B"], "prompt": "Both: x", "sheet": True}, {"number": 2, "id": "c", "ids": ["c"], "name": "C", "names": ["C"], "prompt": "Solo: y"}]
             src = type("S", (), {"style": "S", "portraits": ports, "items": lambda self: enumerate([{"topic": "a", "caption": "c", "image_prompt": "s1", "refs": [1, 2]}], 1)})()
             with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "generate_image", side_effect=gen), mock.patch.object(comfy, "upload", return_value="n"):
                 pipeline._images(job, cfg_with(), CAPS, src)
-        pw, ph = pipeline.picture_size(cfg_with(), CAPS, {"aspect": "1:1"}); self.assertEqual(sizes[0], ("Both", *pipeline.sheet_size(pw, ph))); self.assertEqual(sizes[1], ("Solo", pw, ph)); self.assertEqual(sizes[2][1:], (pw, ph))
+        pw, ph = pipeline.picture_size(cfg_with(), CAPS, {"aspect": "1:1"}); self.assertEqual(sizes[0], ("Both", 1280, 768)); self.assertEqual(sizes[1], ("Solo", pw, ph)); self.assertEqual(sizes[2][1:], (pw, ph))
 
 
 class Sources(unittest.TestCase):
@@ -229,7 +230,7 @@ class Sources(unittest.TestCase):
 
 class Defaults(unittest.TestCase):
     def test_the_shipped_config_has_portraits_on_with_a_cap_and_a_layout(self):
-        cfg, _ = config.load(); self.assertIs(cfg["pipeline"]["subject_portraits"], True); self.assertEqual(cfg["pipeline"]["max_portraits"], 4); self.assertIn(cfg["pipeline"]["portrait_layout"], ("sheet", "separate")); self.assertEqual(cfg["pipeline"]["sheet_subjects"], 2)
+        cfg, _ = config.load(); self.assertIs(cfg["pipeline"]["subject_portraits"], True); self.assertEqual(cfg["pipeline"]["max_portraits"], 4); self.assertIn(cfg["pipeline"]["portrait_layout"], ("turnaround", "separate")); self.assertEqual(cfg["pipeline"]["sheet_subjects"], 2)
 
 
 class VoiceStageFingerprint(unittest.TestCase):
