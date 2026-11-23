@@ -43,7 +43,7 @@ get() {  # url subdir file
   echo "downloading $3"; if pget "$1" "$M/$2/$3.part"; then mv "$M/$2/$3.part" "$M/$2/$3"; else echo "FAILED $3"; rm -f "$M/$2/$3.part"; fi
 }
 echo "free space:"; df -h "$M" | tail -1
-get $W21/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors text_encoders umt5_xxl_fp8_e4m3fn_scaled.safetensors
+[ -n "$SKIP_BASE_TE" ] || get $W21/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors text_encoders umt5_xxl_fp8_e4m3fn_scaled.safetensors
 HY=https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged/resolve/main/split_files
 for set in "${@:-5b}"; do
  echo "=== $set"
