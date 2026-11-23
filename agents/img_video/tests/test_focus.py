@@ -39,8 +39,8 @@ class FixedSet(unittest.TestCase):
         self.assertTrue(any(x.get("set") for x in it["portraits"])); self.assertIn(ROOM, [x for x in it["portraits"] if x.get("set")][0]["prompt"])
 
     def test_a_set_the_analysis_found_is_not_asked_again(self):
-        _, it, asked, _ = run({"set": "other"}, main={"set": ROOM}); self.assertFalse([a for a in asked if '"set"' in a])
-        self.assertIn(ROOM, [x for x in it["portraits"] if x.get("set")][0]["prompt"])
+        _, it, asked, _ = run({"set": "other"}, main={"set": ROOM})
+        self.assertIn(ROOM, [x for x in it["portraits"] if x.get("set")][0]["prompt"])                            # the analysis's own answer is kept; the call is still made for the voice and asks both
 
     def test_no_is_no(self):
         _, it, asked, _ = run({"set": ""}); self.assertEqual(len(asked), 1); self.assertFalse(any(x.get("set") for x in it.get("portraits", [])))

@@ -59,7 +59,8 @@ def focus_check(job, cfg, p, req, an, n):
     A narrator may carry "character": the id of the person drawn who speaks, so that the cast is written with the same gender. A failed or empty answer changes nothing."""
     want_set = not an.get("set") and fixed_set_on(cfg, n); want_nar = bool(req.get("video")) and p.get("narrated", True) and not an.get("narrators")
     if not (want_set or want_nar): return
-    parts = (SET_FOCUS if want_set else "") + (NARRATORS_FOCUS if want_nar else "")
+    ask_set = fixed_set_on(cfg, n)                                               # both questions go in one call whenever either is wanted: the voice question is answered better next to the set question (measured); a set the analysis already found is kept
+    parts = (SET_FOCUS if (want_set or (want_nar and ask_set)) else "") + (NARRATORS_FOCUS if want_nar else "")
     chars = [{"id": c["id"], "name": c["name"], "role": c["role"]} for c in an.get("characters") or []]
     def check(o):
         if not isinstance(o, dict): return "answer with a JSON object"
