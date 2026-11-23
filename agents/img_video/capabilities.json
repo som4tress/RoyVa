@@ -84,5 +84,15 @@
       }
     },
     "source": "chosen/measured in the 2026-11-16 rainbow dry run: Wan sizes keep ~187k pixels (the locked INT8 stack's measured size); an 81-frame clip is 5.06 s at 16 fps"
+  },
+  "tts_chars_per_second_voices": {
+    "male": {
+      "value": 13.0,
+      "source": "measured 2026-11-22: 26 lines of Chatterbox cloned from the male reference (runtime/tts/refs), chars / audio seconds"
+    },
+    "female": {
+      "value": 12.6,
+      "source": "measured 2026-11-22: 15 lines of Chatterbox cloned from the female reference, chars / audio seconds"
+    }
   }
 }

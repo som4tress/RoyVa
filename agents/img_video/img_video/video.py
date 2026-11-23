@@ -52,10 +52,13 @@ def fit_size(path, max_bytes, audio_bps=160_000):
     tmp.replace(path); return True
 
 
-def narration_budget(caps):
-    """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate."""
-    v, p = caps["video"], caps["padding"]
-    return int((clip_seconds(caps) * v["max_slow"] - p["lead_seconds"] - p["tail_seconds"]) * config.cap(caps, "tts_chars_per_second"))
+def narration_budget(caps, genders=None):
+    """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate. The rate is the default voice's unless
+    `genders` names reference voices with a measured rate (capabilities tts_chars_per_second_voices): then the slowest of them sets it (the reference voices are slower than the default one)."""
+    v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
+    known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
+    if known: rate = min(known)
+    return int((clip_seconds(caps) * v["max_slow"] - p["lead_seconds"] - p["tail_seconds"]) * rate)
 
 
 def storyboard(job, cfg, caps):
@@ -73,7 +76,7 @@ def storyboard(job, cfg, caps):
         track = music.choose(cfg, dr["music"]); mc = cfg.get("music") or {}
         if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", ""), "source": track.get("source", ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
         else: job.log("  music: no track of the library fits the mood; the video has no music")
-    job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
+    job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars]), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
         **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
         "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s)} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
