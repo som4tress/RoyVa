@@ -1,6 +1,8 @@
 """Picture check: does the rendered picture match what it was meant to show? Two steps, because asking "does it match?" directly makes the model agree too easily:
 1. describe the picture factually without knowing the intent (objects, colors, positions, which way figures face); 2. compare that description with the intent, strictly.
 On a mismatch the description is rewritten to state the failing details explicitly, and the picture is drawn again (see pipeline.images). Runs on the local model only."""
+import json
+
 from . import llm
 
 
@@ -25,3 +27,25 @@ def fix_prompt(c, prompt, caption, problems):
         "Rewrite the description so that each wrong thing is stated explicitly and unambiguously (exact colors, positions, which way figures face, direction of lines), keeping the same idea; "
         "under 80 words, English. Return JSON: {\"image_prompt\": \"...\"}", temperature=0.4, check=lambda o: None if isinstance(o.get("image_prompt"), str) and len(o["image_prompt"]) > 20 else "need image_prompt")
     return o["image_prompt"].strip()
+
+
+PICTURE_ASK = ('Look at this picture and answer about it only.\nExpected place: {place}.\n{subjects}'
+               'Return JSON {{"place_ok": true or false (false when the background is a plain studio backdrop, a blank wall, or an interior that does not fit the expected place; true when it fits), {counts}}}.')
+
+
+def check_picture(c, png, expect):
+    """The narrow check of a picture that carries reference images: (ok, problems). One question to the local vision model: is the background the expected place, and does each expected subject appear exactly once?
+    An answer that cannot be read passes the picture (this check never fails a job; the caller also accepts the picture when the call itself fails). expect = {"place": text, "subjects": [{"name", "look"}]}."""
+    subs = [s for s in expect.get("subjects") or [] if s.get("name")]
+    ask = PICTURE_ASK.format(place=expect["place"], subjects=("Expected subjects, each exactly once: " + "; ".join(f"{s['name']} ({s.get('look', '')})".replace(" ()", "") for s in subs) + ".\n") if subs else "",
+                             counts=('"counts": {' + ", ".join(f'"{s["name"]}": how many times they appear' for s in subs) + "}") if subs else '"counts": {}')
+    try: o = json.loads(llm.ask_about_image(c, png, ask, max_tokens=200, json_mode=True))
+    except ValueError: return True, []
+    if not isinstance(o, dict): return True, []
+    problems = []
+    if o.get("place_ok") is False: problems.append(f"the background does not fit the place ({expect['place'][:80]})")
+    counts = o.get("counts") if isinstance(o.get("counts"), dict) else {}
+    for s in subs:
+        n = counts.get(s["name"])
+        if isinstance(n, int) and not isinstance(n, bool) and n != 1: problems.append(f"{s['name']} appears {n} times, expected once")
+    return not problems, problems

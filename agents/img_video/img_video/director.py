@@ -100,6 +100,13 @@ def with_set(order, clause, set_no, max_refs=2):
     return order + [set_no], (clause + " " + room if clause else room)
 
 
+def picture_expect(by_id, ids, setting):
+    """What the narrow picture check looks for in a picture that carries reference images: the place (the first part of the setting) and each recurring subject in it (their name and a few words of their look)."""
+    items = compose.items_of(setting); place = " ".join((items[0] if items else setting).split())[:160]
+    subs = [{"name": by_id[i]["name"], "look": " ".join(by_id[i].get("appearance", "").split()[:8])} for i in ids if i in by_id]
+    return {"place": place, **({"subjects": subs} if subs else {})}
+
+
 def clean_references(cfg, req, an, subjects):
     """An attached photo carries its whole room into the pictures (the picture model takes it as the canvas and no sentence overrides it). For a photo that shows only animals or things (never a person: their faces must not drift),
     the picture stage first redraws them alone on a plain background, with the photo as the reference, and that picture replaces the photo for every shot (same number). Returns [{number, prompt}]; [] when switched off
@@ -698,9 +705,9 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
         if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": picture_expect(by_id, ids, o["scene"]["setting"])} if order and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
-        if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {})}))          # the picture can be drawn now
+        if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {}), **({"expect": out[-1]["expect"]} if out[-1].get("expect") else {})}))          # the picture can be drawn now
     return out
 
 
@@ -753,5 +760,5 @@ def _direct(job, cfg, caps, feed):
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
                                  "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
     job.write("items.json", {**({"portraits": portraits} if portraits else {}), **({"cleans": cleans} if cleans else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
-                             "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {})} for x in sh]})
+                             "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {}), **({"expect": x["expect"]} if x.get("expect") else {})} for x in sh]})
     if feed: feed(("end",))

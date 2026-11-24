@@ -179,12 +179,22 @@ def _images(job, cfg, caps, source):
             ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
         cur, tries = x["image_prompt"], []
-        for attempt in range(1 + (ver["retries"] if ver["enabled"] else 0)):
+        pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and bool(x.get("refs")) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
+        retries = int(pc.get("picture_check_retries", 1)) if narrow else (ver["retries"] if ver["enabled"] else 0)
+        for attempt in range(1 + retries):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
             seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
             png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": [ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)]} if x.get("refs") else {}))
             render += secs
             (job.dir / "images" / f"{i:02d}.png").write_bytes(png); job.log(f"  image {i}/{n} in {secs:.1f}s: {x['topic'][:70]}" + (f" (attempt {attempt + 1})" if attempt else "")); progress.update(pictures_done=i, pictures_total=n)
+            if narrow:
+                t0 = time.time()
+                try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
+                except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); break                 # noqa: BLE001  a check that cannot run never fails or delays the job
+                tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)})
+                job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if attempt < retries else " (kept)")))
+                if ok or attempt == retries: break
+                continue                                                                                     # the same words, a new seed (the seed follows the attempt number)
             if not ver["enabled"]: break
             t0 = time.time(); ok, problems = verify.check(cfg["llm"], png, cur, x["caption"]); tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)})
             job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200]))
