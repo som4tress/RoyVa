@@ -62,6 +62,17 @@ class Plan(unittest.TestCase):
         for w in ("dance", "race", "paris", "news", "weather", "leo", "harry", "couple"): self.assertNotIn(w, low)
 
 
+class Wording(unittest.TestCase):
+    def test_narration_is_asked_for_whenever_anyone_speaks(self):
+        low = takes.PLAN_ASK.lower()
+        for w in ("speaks", "banter", "presenter", "host", "explains", "commentary"): self.assertIn(w, low)
+
+    def test_a_line_that_is_too_long_is_cut_at_a_clause_not_in_the_middle_of_a_phrase(self):
+        t = "Markets fall on AI fears; the Strait of Hormuz reopens after talks, and oil drops sharply"
+        self.assertLessEqual(len(takes._cut(t, 60)), 60); self.assertEqual(takes._cut(t, 60), "Markets fall on AI fears")
+        self.assertEqual(takes._cut("short", 60), "short"); self.assertEqual(takes._cut("one two three four five", 12), "one two")
+
+
 class Chain(unittest.TestCase):
     def test_every_clip_after_the_first_of_a_take_starts_from_the_last_frame_of_the_previous_one(self):
         plan = takes.normalize({"takes": [{"picture": "a", "segments": 3}, {"picture": "b", "segments": 2}], "motions": ["m1", "m2", "m3", "m4", "m5"]}, 25, CAPS, False)

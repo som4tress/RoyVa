@@ -20,7 +20,7 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "A take is drawn as one picture and then continued clip by clip, each clip about 5 seconds.\n"
             "Return JSON: {{\"takes\": [{{\"picture\": the first frame as one picture description of at most 400 characters, keeping the request's own words about subject, place and light{refs}, \"segments\": number of 5-second clips of this take}}], "
             "\"motions\": [one entry per clip of the whole video, in order: what moves and what the camera does during these 5 seconds, one or two sentences of at most 250 characters, continuing smoothly from the previous clip of the same take], "
-            "\"narrated\": true only when the request asks for narration, a voice, a presenter, commentary or an explanation, otherwise false, "
+            "\"narrated\": true whenever anyone in the video speaks or a voice is expected (a presenter, anchor, host or reporter reads or explains something, banter or conversation, commentary, narration), false for a video with no spoken part, "
             "\"narrators\": [when narrated and the request names the speakers or their gender: {{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}}; otherwise an empty list], "
             "\"lines\": [when narrated, one entry per clip: {{\"speaker\": a narrator id or an empty string, \"emotion\": a word such as calm, excited or dry, \"text\": the words spoken during that clip, at most {budget} characters, plain facts or story, no stage directions}}; otherwise an empty list], "
             "\"music\": the mood of background music in a few words, or null when the request wants none}}.\n"
@@ -39,8 +39,12 @@ def budget(caps, genders):
 
 
 def _cut(text, n):
+    """A line over the budget is cut at the last clause end (; , . :) that keeps most of it, else at the last word."""
     t = " ".join(str(text).split())
-    return t if len(t) <= n else (t[:n].rsplit(" ", 1)[0] or t[:n]).rstrip(" ,;")
+    if len(t) <= n: return t
+    head = t[:n]; k = max(head.rfind(c) for c in ";,.:")
+    if k >= int(n * 0.3): return head[:k].rstrip(" ,;:")
+    return (head.rsplit(" ", 1)[0] or head).rstrip(" ,;:")
 
 
 def normalize(raw, seconds, caps, has_refs, fallback=None):
