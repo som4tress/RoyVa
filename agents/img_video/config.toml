@@ -125,3 +125,10 @@ dir = "~/RoyVa/runtime/music"        # the local library (manifest.json + tracks
 level_lufs = -26.0                   # the track's loudness under narration (the voice is at -16 LUFS): about 10 dB under it
 solo_lufs = -16.0                    # the track's loudness in a video without narration
 duck = true                          # lower the track while someone speaks (sidechain compression)
+
+
+[takes]
+# The seamless path (img_video take): clip size and steps. 832x480 at 4 steps measured clearly sharper faces than 576x320 at 3 (45 s -> 76 s per clip); the director path keeps its own [wan] values.
+wan_width = 832
+wan_height = 480
+wan_steps = 4

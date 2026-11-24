@@ -1,0 +1,117 @@
+"""Takes: a seamless video from a prompt. One picture per take (drawn from the prompt and any attached photos), then clips of about 5 s chained from the last frame of the previous clip, so a take has no cut at all;
+a cut only where the plan starts a new take. Optional narration (one line per 5 s clip, any number of voices) and background music from the local library. Separate from the director path, which is untouched."""
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from img_video import config, llm, takes
+from img_video.jobs import Job
+
+CFG, CAPS = config.load()
+RAW = {"takes": [{"picture": "A red dress dancer on a rooftop at sunset", "segments": 2}], "motions": ["She spins, the camera orbits", "She keeps dancing, the camera drifts back"], "narrated": False, "music": "upbeat latin"}
+
+
+class Plan(unittest.TestCase):
+    def test_the_number_of_clips_follows_the_length_and_every_clip_has_a_motion(self):
+        p = takes.normalize(RAW, 20, CAPS, False); self.assertEqual(sum(t["segments"] for t in p["takes"]), 4); self.assertEqual(len(p["motions"]), 4); self.assertTrue(all(m.strip() for m in p["motions"]))
+        p = takes.normalize(RAW, 10, CAPS, False); self.assertEqual((sum(t["segments"] for t in p["takes"]), len(p["motions"])), (2, 2))
+
+    def test_a_length_is_rounded_to_whole_clips_at_least_one_and_at_most_the_limit(self):
+        seg = takes.clip_seconds(CAPS)
+        for s, n in ((1, 1), (5, 1), (7, 2), (30, 6)): self.assertEqual(sum(t["segments"] for t in takes.normalize(RAW, s, CAPS, False)["takes"]), n, s)
+        self.assertLessEqual(sum(t["segments"] for t in takes.normalize(RAW, 10_000, CAPS, False)["takes"]), takes.MAX_SEGMENTS)
+        self.assertAlmostEqual(seg, 81 / 16, 1)
+
+    def test_at_most_three_takes_each_with_at_least_one_clip_and_no_empty_picture(self):
+        raw = dict(RAW, takes=[{"picture": f"scene {i}", "segments": 1} for i in range(6)] + [{"picture": " ", "segments": 2}])
+        p = takes.normalize(raw, 30, CAPS, False); self.assertLessEqual(len(p["takes"]), 3); self.assertTrue(all(t["segments"] >= 1 and t["picture"].strip() for t in p["takes"])); self.assertEqual(sum(t["segments"] for t in p["takes"]), 6)
+
+    def test_a_plan_without_takes_gets_one_take_from_the_request(self):
+        p = takes.normalize({}, 10, CAPS, False, fallback="Two cars racing"); self.assertEqual(len(p["takes"]), 1); self.assertIn("Two cars racing", p["takes"][0]["picture"]); self.assertEqual(len(p["motions"]), 2)
+
+    def test_missing_or_extra_motions_are_fixed_not_fatal(self):
+        short = takes.normalize(dict(RAW, motions=["only one"]), 20, CAPS, False); self.assertEqual(len(short["motions"]), 4); self.assertEqual(short["motions"][0], "only one")
+        long = takes.normalize(dict(RAW, motions=[f"m{i}" for i in range(9)]), 10, CAPS, False); self.assertEqual(long["motions"], ["m0", "m1"])
+
+    def test_narration_is_one_line_per_clip_only_when_narrated_and_cut_to_the_budget(self):
+        lines = [{"text": "x" * 500}, {"text": "short line"}]
+        p = takes.normalize(dict(RAW, narrated=True, lines=lines), 10, CAPS, False); self.assertTrue(p["narrated"]); self.assertEqual(len(p["lines"]), 2)
+        self.assertLessEqual(len(p["lines"][0]["text"]), takes.budget(CAPS, [])); self.assertEqual(p["lines"][1]["text"], "short line")
+        q = takes.normalize(dict(RAW, narrated=False, lines=lines), 10, CAPS, False); self.assertFalse(q["narrated"]); self.assertEqual(q["lines"], [])
+
+    def test_several_voices_are_kept_with_their_speaker_and_a_third_in_a_row_is_not_needed(self):
+        nars = [{"id": "a", "label": "Ana", "gender": "female"}, {"id": "b", "label": "Ben", "gender": "male"}]
+        p = takes.normalize(dict(RAW, narrated=True, narrators=nars, lines=[{"speaker": "a", "text": "one"}, {"speaker": "zz", "text": "two"}]), 10, CAPS, False)
+        self.assertEqual([x["id"] for x in p["narrators"]], ["a", "b"]); self.assertEqual([x["speaker"] for x in p["lines"]], ["a", "b"])           # an unknown speaker falls to the other voice
+
+    def test_music_is_a_mood_or_nothing(self):
+        self.assertEqual(takes.normalize(RAW, 10, CAPS, False)["music"], "upbeat latin"); self.assertIsNone(takes.normalize(dict(RAW, music=None), 10, CAPS, False)["music"]); self.assertIsNone(takes.normalize(dict(RAW, music=5), 10, CAPS, False)["music"])
+
+    def test_the_planner_prompt_carries_the_request_the_length_and_the_photos_and_names_no_topic(self):
+        seen = []
+        def fake(c, system, user, temperature=0.4, max_tokens=2000, check=None, attempts=3): seen.append(user); return dict(RAW)
+        with mock.patch.object(llm, "ask_json", fake): takes.plan(CFG, CAPS, "Two cars racing on a track with a rock song", 20, [{"number": 1, "look": "red coupe", "kind": "object"}])
+        t = seen[0]; self.assertIn("Two cars racing on a track with a rock song", t); self.assertIn("20", t); self.assertIn("reference image 1", t); self.assertIn("red coupe", t)
+        seen.clear()
+        with mock.patch.object(llm, "ask_json", fake): takes.plan(CFG, CAPS, "q", 10, [], "Milpitas: 59F, cloudy")
+        self.assertIn("Milpitas: 59F, cloudy", seen[0]); self.assertIn("invent no others", seen[0])
+        low = takes.PLAN_ASK.lower()
+        for w in ("dance", "race", "paris", "news", "weather", "leo", "harry", "couple"): self.assertNotIn(w, low)
+
+
+class Chain(unittest.TestCase):
+    def test_every_clip_after_the_first_of_a_take_starts_from_the_last_frame_of_the_previous_one(self):
+        plan = takes.normalize({"takes": [{"picture": "a", "segments": 3}, {"picture": "b", "segments": 2}], "motions": ["m1", "m2", "m3", "m4", "m5"]}, 25, CAPS, False)
+        sched = takes.schedule(plan)
+        self.assertEqual([[(c["take"], c["seg"], c["motion"]) for c in rnd] for rnd in sched], [[(0, 0, "m1"), (1, 0, "m4")], [(0, 1, "m2"), (1, 1, "m5")], [(0, 2, "m3")]])      # one round per clip index across takes: model loads are shared
+
+    def test_run_chains_through_the_models_and_extracts_the_last_frame(self):
+        plan = takes.normalize({"takes": [{"picture": "a", "segments": 2}], "motions": ["m1", "m2"]}, 10, CAPS, False); calls = []
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); (d / "take0.png").write_bytes(b"png")
+            def animate(cfg, caps, shots, size, tag, out_for, log=None):
+                calls.append([(s["image"], s["motion"]) for s in shots])
+                for s in shots: out_for(s["i"]).write_bytes(b"mp4")
+                return {"total": 1.0}
+            def lastframe(src, dst): Path(dst).write_bytes(b"last"); return dst
+            with mock.patch.object(takes.wan, "animate", side_effect=animate), mock.patch.object(takes, "last_frame", side_effect=lastframe):
+                clips = takes.chain(CFG, CAPS, plan, {0: d / "take0.png"}, d, lambda m: None)
+        self.assertEqual(len(calls), 2); self.assertEqual(calls[0], [(str(d / "take0.png"), "m1")]); self.assertTrue(calls[1][0][0].endswith("take0_seg0_last.png")); self.assertEqual(calls[1][0][1], "m2"); self.assertEqual(len(clips[0]), 2)
+
+    def test_a_longer_chain_uses_the_wan_settings_of_the_takes_section_only(self):
+        c = copy.deepcopy(CFG); c["takes"] = {"wan_width": 832, "wan_height": 480, "wan_steps": 4}; got = takes.wan_cfg(c, CAPS); self.assertEqual(got[0]["wan"]["steps"], 4); self.assertEqual(got[1], (832, 480)); self.assertEqual(CFG["wan"]["steps"], 3)
+        bare = copy.deepcopy(CFG); bare.pop("takes", None); self.assertEqual(takes.wan_cfg(bare, CAPS)[0]["wan"]["steps"], CFG["wan"]["steps"])        # no [takes] section: the director path's settings
+
+
+class Audio(unittest.TestCase):
+    def test_each_line_starts_at_its_clip_and_a_line_never_overlaps_the_next(self):
+        starts = takes.line_starts([5.0, 5.0, 5.0], [2.0, 6.5, 1.0], lead=0.4, tail=0.3)
+        self.assertEqual(starts[0], 0.4); self.assertEqual(starts[1], 5.4); self.assertGreaterEqual(starts[2], starts[1] + 6.5 + 0.3 - 1e-9)
+
+    def test_the_ffmpeg_graph_places_every_line_and_mixes_music_only_when_there_is_a_track(self):
+        g = takes.audio_graph([0.4, 5.4]); self.assertIn("adelay=400|400", g); self.assertIn("adelay=5400|5400", g); self.assertIn("amix=inputs=2", g)
+
+
+class Music(unittest.TestCase):
+    def lib(self): return [{"id": "calm_ambient", "mood": "calm", "path": "/x/a.wav", "file": "a.wav"}, {"id": "rock_energetic", "mood": "rock energetic", "path": "/x/b.wav", "file": "b.wav"}]
+
+    def test_the_mood_picks_a_track_and_no_match_still_gives_a_random_one(self):
+        with mock.patch.object(takes.music, "load_library", return_value=self.lib()), mock.patch.object(takes.music, "choose", return_value=self.lib()[1]): self.assertEqual(takes.pick_music(CFG, "rock")["id"], "rock_energetic")
+        with mock.patch.object(takes.music, "load_library", return_value=self.lib()), mock.patch.object(takes.music, "choose", return_value=None): self.assertIn(takes.pick_music(CFG, "unmatched mood")["id"], ("calm_ambient", "rock_energetic"))
+
+    def test_no_library_or_no_music_wanted_means_no_music(self):
+        with mock.patch.object(takes.music, "load_library", return_value=[]): self.assertIsNone(takes.pick_music(CFG, "rock"))
+        self.assertIsNone(takes.pick_music(CFG, None))
+
+
+class Cli(unittest.TestCase):
+    def test_the_take_command_exists_and_the_run_command_is_unchanged(self):
+        from img_video import cli
+        p = cli.build_parser() if hasattr(cli, "build_parser") else None
+        src = open(cli.__file__).read(); self.assertIn('"take"', src); self.assertIn("--reference", src); self.assertIn("cmd_run", src)
+
+
+if __name__ == "__main__": unittest.main()

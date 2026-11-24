@@ -1,0 +1,224 @@
+"""Takes: a seamless video from a prompt (and any attached photos). One picture per take, then clips of about 5 s chained from the last frame of the previous clip, so a take has no cut at all; a cut only where the plan starts a new take.
+Optional narration (one line per clip, any number of voices) and background music from the local library. Separate from the director path (pipeline.py), which it does not touch."""
+import json
+import math
+import random
+import re
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import comfy, config, director, guard, llm, music, verify, video, voices, wan
+from .jobs import Job, fingerprint
+
+MAX_SEGMENTS = 12          # clips per video (about a minute)
+MAX_TAKES = 3
+CONTINUE = "The same movement continues smoothly."
+
+PLAN_ASK = ("You plan a short video from a request. The video is made of takes: one take is ONE continuous shot in one place (no cuts); use a single take unless the request needs a change of place. "
+            "A take is drawn as one picture and then continued clip by clip, each clip about 5 seconds.\n"
+            "Return JSON: {{\"takes\": [{{\"picture\": the first frame as one picture description of at most 400 characters, keeping the request's own words about subject, place and light{refs}, \"segments\": number of 5-second clips of this take}}], "
+            "\"motions\": [one entry per clip of the whole video, in order: what moves and what the camera does during these 5 seconds, one or two sentences of at most 250 characters, continuing smoothly from the previous clip of the same take], "
+            "\"narrated\": true only when the request asks for narration, a voice, a presenter, commentary or an explanation, otherwise false, "
+            "\"narrators\": [when narrated and the request names the speakers or their gender: {{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}}; otherwise an empty list], "
+            "\"lines\": [when narrated, one entry per clip: {{\"speaker\": a narrator id or an empty string, \"emotion\": a word such as calm, excited or dry, \"text\": the words spoken during that clip, at most {budget} characters, plain facts or story, no stage directions}}; otherwise an empty list], "
+            "\"music\": the mood of background music in a few words, or null when the request wants none}}.\n"
+            "The video is {seconds} seconds long, so {clips} clips.\n")
+
+
+def clip_seconds(caps): return video.clip_seconds(caps)
+
+
+def budget(caps, genders):
+    """Characters a narration line may have: the clip's length (the voice may be sped up slightly, never cut) minus the lead-in and tail, at the slowest narrator's measured speaking rate."""
+    v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
+    known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
+    if known: rate = min(known)
+    return int((clip_seconds(caps) * v["max_tempo"] - p["lead_seconds"] - p["tail_seconds"]) * rate)
+
+
+def _cut(text, n):
+    t = " ".join(str(text).split())
+    return t if len(t) <= n else (t[:n].rsplit(" ", 1)[0] or t[:n]).rstrip(" ,;")
+
+
+def normalize(raw, seconds, caps, has_refs, fallback=None):
+    """The planner's answer made usable whatever it returned: whole clips for the length, one to three takes with at least one clip each, a motion for every clip, narration lines cut to the budget."""
+    raw = raw if isinstance(raw, dict) else {}; total = max(1, min(MAX_SEGMENTS, math.ceil(float(seconds) / clip_seconds(caps) - 0.02)))
+    ts = [{"picture": " ".join(t["picture"].split()), "segments": max(1, int(t["segments"])) if isinstance(t.get("segments"), (int, float)) and not isinstance(t.get("segments"), bool) else 1}
+          for t in (raw.get("takes") if isinstance(raw.get("takes"), list) else []) if isinstance(t, dict) and isinstance(t.get("picture"), str) and t["picture"].strip()]
+    ts = ts[:min(MAX_TAKES, total)] or [{"picture": " ".join(str(fallback or "a scene").split()), "segments": total}]
+    i = 0
+    while sum(t["segments"] for t in ts) < total: ts[i % len(ts)]["segments"] += 1; i += 1
+    i = len(ts) - 1
+    while sum(t["segments"] for t in ts) > total:
+        if ts[i % len(ts)]["segments"] > 1: ts[i % len(ts)]["segments"] -= 1
+        i -= 1
+    ms = [" ".join(m.split()) for m in (raw.get("motions") if isinstance(raw.get("motions"), list) else []) if isinstance(m, str) and m.strip()][:total]
+    ms += [CONTINUE] * (total - len(ms))
+    nars = voices.norm_narrators(raw.get("narrators")) if raw.get("narrated") else []
+    narrated = bool(raw.get("narrated")); out = {"takes": ts, "motions": ms, "narrated": narrated, "narrators": nars, "lines": [], "music": raw.get("music").strip() if isinstance(raw.get("music"), str) and raw["music"].strip() else None}
+    if narrated:
+        cap = budget(caps, [n["gender"] for n in nars]); got = raw.get("lines") if isinstance(raw.get("lines"), list) else []
+        for k in range(total):
+            e = got[k] if k < len(got) else {}; e = e if isinstance(e, dict) else {"text": e}; sp = e.get("speaker") if e.get("speaker") in {n["id"] for n in nars} else (nars[k % len(nars)]["id"] if nars else "")
+            out["lines"].append({"speaker": sp, "emotion": str(e.get("emotion") or "")[:20], "text": _cut(e.get("text") or "", cap)})
+    return out
+
+
+def plan(cfg, caps, query, seconds, refs=None, facts=""):
+    """One call to the local model."""
+    n = max(1, min(MAX_SEGMENTS, math.ceil(float(seconds) / clip_seconds(caps) - 0.02))); refs = refs or []
+    rt = (", and when a reference photo shows a subject of the request, name it as \"the <what> from reference image <number>\" (" + "; ".join(f"reference image {r['number']}: {r.get('look') or r.get('kind', '')}" for r in refs) + ")") if refs else ""
+    user = f"Request: {query}\n\n" + (f"Facts looked up for this request (use them, invent no others):\n{facts}\n\n" if facts else "") + PLAN_ASK.format(refs=rt, budget=budget(caps, ["male", "female"]), seconds=seconds, clips=n)
+    return normalize(llm.ask_json(cfg["llm"], "You plan seamless short videos.", user, temperature=0.4, max_tokens=2500, check=lambda o: None if isinstance(o, dict) else "answer with a JSON object"), seconds, caps, bool(refs), fallback=query)
+
+
+def schedule(plan):
+    """Rounds of clips: round r holds clip r of every take that has one, so the two big models are loaded once per round, not once per clip."""
+    flat, k = [], 0
+    for t, tk in enumerate(plan["takes"]):
+        for s in range(tk["segments"]): flat.append({"take": t, "seg": s, "motion": plan["motions"][k]}); k += 1
+    return [[c for c in flat if c["seg"] == r] for r in range(max(c["seg"] for c in flat) + 1)]
+
+
+def wan_cfg(cfg, caps, aspect="16:9"):
+    """(config for wan.animate, (width, height)): the [takes] section's size and steps when it has them, else the director path's."""
+    import copy
+    c = copy.deepcopy(cfg); t = cfg.get("takes") or {}
+    if t.get("wan_steps"): c["wan"]["steps"] = int(t["wan_steps"])
+    size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
+    return c, size
+
+
+def last_frame(src, dst):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.12", "-i", str(src), "-update", "1", "-frames:v", "1", str(dst)], check=True); return dst
+
+
+def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9"):
+    """{take: [clip paths]}: clip 0 of a take starts from its picture, every later clip from the last frame of the one before."""
+    c2, size = wan_cfg(cfg, caps, aspect); d = Path(d); start = {t: Path(p) for t, p in first.items()}; clips = {t: [] for t in range(len(plan["takes"]))}
+    for r, rnd in enumerate(schedule(plan)):
+        shots = [{"i": n, "image": str(start[c["take"]]), "motion": c["motion"]} for n, c in enumerate(rnd, 1)]
+        out = {n: d / f"clip_t{c['take']}_s{c['seg']}.mp4" for n, c in enumerate(rnd, 1)}
+        wan.animate(c2, caps, shots, size, f"{tag}r{r}", lambda i: out[i], log)
+        for n, c in enumerate(rnd, 1):
+            clips[c["take"]].append(out[n])
+            if c["seg"] + 1 < plan["takes"][c["take"]]["segments"]: start[c["take"]] = Path(last_frame(out[n], d / f"take{c['take']}_seg{c['seg']}_last.png"))
+    return clips
+
+
+def line_starts(clip_durs, audio_durs, lead, tail):
+    """When each line starts: at its clip's start plus the lead-in, but never before the previous line has ended."""
+    starts, t, prev_end = [], 0.0, 0.0
+    for c, a in zip(clip_durs, audio_durs):
+        s = max(t + lead, prev_end + tail if starts else 0.0); starts.append(round(s, 3)); prev_end = s + a; t += c
+    return starts
+
+
+def audio_graph(starts, ducked=False, tempos=None):
+    ms = [f"[{k}:a]atempo={(tempos[k - 1] if tempos else 1.0):.3f},adelay={int(round(s * 1000))}|{int(round(s * 1000))},loudnorm=I=-16:TP=-1.5:LRA=11[a{k}]" for k, s in enumerate(starts, 1)]
+    return ";".join(ms) + ";" + "".join(f"[a{k}]" for k in range(1, len(starts) + 1)) + f"amix=inputs={len(starts)}:duration=longest:normalize=0[a]"
+
+
+def pick_music(cfg, mood):
+    """A track for the mood; when none fits, a random track of the library (background music, never vocals); none when there is no library or no music is wanted."""
+    if not mood: return None
+    lib = music.load_library(cfg)
+    if not lib: return None
+    return music.choose(cfg, {"mood": mood}) or random.choice(lib)
+
+
+def _dur(f): return video._dur(f)
+
+
+def _picture_refs(text, n_refs):
+    nums = []
+    for m in re.findall(r"reference image (\d+)", text, flags=re.I):
+        k = int(m)
+        if 1 <= k <= n_refs and k not in nums: nums.append(k)
+    return nums[:2]                                  # the measured cap of two reference images per picture
+
+
+def _convert(src, dst, caps, aspect):
+    v = caps["video"]; ow, oh = v["sizes"][aspect]["out"]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"minterpolate=fps={v['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
+
+
+def _storyboard(job, cfg, caps, p):
+    """The voice worker's input: one entry per clip that has a line (reference recording and delivery per narrator when there are several)."""
+    nars = p["narrators"]; refs = voices.require_refs(cfg, nars) if nars else {}; gender = {n["id"]: n["gender"] for n in nars}; shots = []
+    for k, e in enumerate(p["lines"], 1):
+        if not e["text"]: continue
+        s = {"i": k, "narration": e["text"]}
+        if nars:
+            ex, cf = voices.emotion_params(cfg.get("emotions"), e["emotion"], cfg["voice"]["exaggeration"], cfg["voice"]["cfg_weight"])
+            s.update(speaker=e["speaker"], voice_ref=refs[gender.get(e["speaker"], nars[0]["gender"])], exaggeration=ex, cfg_weight=cf)
+        shots.append(s)
+    video.vdir(job); job.write("video/storyboard.json", {"narrated": True, "shots": shots}); return [s["i"] for s in shots]
+
+
+def run(job, cfg, caps, seconds, aspect="16:9"):
+    """The whole path for one job: refs -> plan -> (voice on the CPU) || (pictures, chained clips on the 3090) -> assemble with narration and music. Returns the video's path."""
+    from . import pipeline
+    req = job.state["request"]; query = req["query"]; log = job.log; d = job.dir / "takes"; d.mkdir(exist_ok=True)
+    refs, cleans, subjects = [], [], []
+    if job.reference_paths():
+        subjects = director.describe_photos(job, cfg, query)
+        for k, subs in enumerate(subjects, 1):
+            if subs: refs.append({"number": k, "kind": subs[0].get("kind", "person"), "what": subs[0].get("what", ""), "look": ", ".join((x.get("what") or x.get("kind") or "person") + ": " + x.get("look", "") for x in subs)[:160]})
+        cleans = director.clean_references(cfg, {"references": job.reference_paths()}, {"characters": [{"photos": [r["number"]]} for r in refs]}, subjects)
+    pipeline.plan(job, cfg, caps); facts = ""                      # the same planner as the director path decides whether facts must be looked up (and how)
+    if job.read("plan.json").get("needs_web"): pipeline.do_research(job, cfg, caps); facts = director._facts(job.read("research.json"))
+    p = plan(cfg, caps, query, seconds, refs, facts); job.write("takes_plan.json", p)
+    log(f"  plan: {len(p['takes'])} take(s), {sum(t['segments'] for t in p['takes'])} clip(s), narrated={p['narrated']}, music={p['music']}")
+    ids = _storyboard(job, cfg, caps, p) if p["narrated"] and any(e["text"] for e in p["lines"]) else []
+    base = cfg["comfy"]["url"]; w, h = pipeline.picture_size(cfg, caps, {"aspect": aspect, "video": True}); pool = ThreadPoolExecutor(1)
+    fv = pool.submit(video.voice, job, cfg, caps) if ids else None
+    first = {}
+    with guard.gpu_lock(log=log):
+        comfy.preflight(base, cfg["comfy"]); comfy.wait_until_free(base, log=log)
+        names = {}
+        if refs:
+            photos = job.reference_paths()
+            for c in cleans:
+                k = c["number"]; orig = comfy.upload(base, photos[k - 1].read_bytes(), f"tk_orig_{job.id[:20]}_{k}{photos[k - 1].suffix}")
+                try:
+                    png, secs = comfy.generate_image(base, cfg["comfy"], ", ".join(x for x in (c["prompt"], cfg["policy"].get("image_text")) if x), w, h, int(fingerprint([job.id, "clean", k]), 16) % 2**31, refs=[orig])
+                    (d / f"clean{k}.png").write_bytes(png); photos[k - 1] = d / f"clean{k}.png"; log(f"  clean reference of photo {k} in {secs:.1f}s")
+                except comfy.ComfyError as e: log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
+            names = {k: comfy.upload(base, q.read_bytes(), f"tk_ref_{job.id[:20]}_{k}{q.suffix}") for k, q in enumerate(photos, 1)}
+        for t, tk in enumerate(p["takes"]):
+            nums = _picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
+            prompt = ", ".join(x for x in (tk["picture"], cfg["policy"].get("image_text")) if x)
+            for attempt in range(2 if nums else 1):
+                png, secs = comfy.generate_image(base, cfg["comfy"], prompt, w, h, int(fingerprint([job.id, "take", t, attempt]), 16) % 2**31, **kw); (d / f"take{t}.png").write_bytes(png); log(f"  picture of take {t + 1} in {secs:.1f}s" + (" (redrawn)" if attempt else ""))
+                if not nums or not (cfg.get("pipeline") or {}).get("picture_check", True): break
+                subs = [{"name": r["what"], "look": r["look"]} for r in refs if r["number"] in nums and r["kind"] in ("animal", "object") and r["what"]]
+                try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": tk["picture"][:160], **({"subjects": subs} if subs else {})})
+                except Exception as e: log(f"    check of take {t + 1} skipped ({str(e)[:80]})"); break                 # noqa: BLE001
+                log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:160]))
+                if ok: break
+            first[t] = d / f"take{t}.png"
+        clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect)
+    if fv: fv.result()
+    segs = []
+    for t in range(len(p["takes"])):
+        for s, c in enumerate(clips[t]): o = d / f"seg_t{t}_s{s}.mp4"; _convert(c, o, caps, aspect); segs.append(o)
+    (d / "list.txt").write_text("".join(f"file '{x.name}'\n" for x in segs)); silent = d / "silent.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(d / "list.txt"), "-c", "copy", str(silent)], check=True)
+    cur = silent; pad = caps["padding"]
+    if ids:
+        vd = video.vdir(job); cdur = [_dur(x) for x in segs]; adur = [(_dur(vd / f"say{k}.wav") if k in ids else 0.0) for k in range(1, len(segs) + 1)]
+        starts = line_starts(cdur, adur, pad["lead_seconds"], pad["tail_seconds"]); use = [k for k in range(len(segs)) if (k + 1) in ids]
+        tempos = [min(caps["video"]["max_tempo"], max(1.0, adur[k] / max(0.5, cdur[k] - pad["lead_seconds"]))) for k in use]
+        with_voice = d / "voiced.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), *[x for k in use for x in ("-i", str(vd / f"say{k + 1}.wav"))], "-filter_complex", audio_graph([starts[k] for k in use], tempos=tempos), "-map", "0:v", "-map", "[a]",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", f"{_dur(silent):.3f}", str(with_voice)], check=True); cur = with_voice
+    track = pick_music(cfg, p["music"]); out = job.dir / "video.mp4"
+    if track:
+        mc = cfg.get("music") or {}; video.mix_music(cur, Path(track["path"]), out, bool(ids), float(mc.get("level_lufs", -26.0)) if ids else float(mc.get("solo_lufs", -16.0)), bool(mc.get("duck", True))); log(f"  music: {track['id']}")
+    else: out.write_bytes(cur.read_bytes())
+    video.fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024))
+    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "takes": len(p["takes"]), "clips": len(segs), "narrated": bool(ids), **({"music": track["id"]} if track else {})}); return out

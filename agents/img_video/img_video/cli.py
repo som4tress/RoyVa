@@ -76,6 +76,19 @@ def cmd_run(a, cfg, caps):
     elif job.state["status"] == "done": print(job.dir / "result.json")
 
 
+def cmd_take(a, cfg, caps):
+    """Seamless video from a prompt: takes.py (separate from the director path)."""
+    import json as _json
+    from . import takes
+    _stop_on_sigterm(cfg)
+    root = config.jobs_dir(cfg); root.mkdir(parents=True, exist_ok=True)
+    job = Job.create(root, {"query": a.query, "aspect": a.aspect, "video": True, "seconds": a.seconds})
+    if a.reference: job.add_references([tuple(r.rsplit("|", 1)) if "|" in r else r for r in a.reference])
+    print(f"job {job.id}", file=sys.stderr)
+    out = takes.run(job, cfg, caps, a.seconds, a.aspect); job.state["status"] = "done"; job.save()
+    print(_json.dumps({"ok": True, "job": job.id, "video": str(out), **job.read("video.json")}, ensure_ascii=False) if a.json else out)
+
+
 def cmd_status(a, cfg, caps):
     job = Job.load(config.jobs_dir(cfg), a.job); print(job.id, job.state["status"])
     for k, v in job.state["stages"].items(): print(f"  {k:9s} {v['status']:8s} {v.get('secs', '')}s {v.get('error', '')}")
@@ -101,6 +114,9 @@ def main(argv=None):
     im.add_argument("--seed", type=int); im.add_argument("--json", action="store_true"); im.set_defaults(fn=cmd_image)
     ft = sub.add_parser("fit", help="shorten a picture prompt of any length to the cap (rewrite by the local writer, then a word-boundary cut); used by the chat image tool before it reaches the 3090")
     ft.add_argument("prompt", nargs="?"); ft.add_argument("--stdin", action="store_true"); ft.add_argument("--cap", type=int); ft.add_argument("--json", action="store_true"); ft.set_defaults(fn=cmd_fit)
+    tk = sub.add_parser("take", help="a seamless video from a prompt: one picture per take, clips chained from the last frame, optional narration and background music")
+    tk.add_argument("query"); tk.add_argument("--seconds", type=int, default=15); tk.add_argument("--aspect", default="16:9", choices=["9:16", "16:9", "1:1"]); tk.add_argument("--json", action="store_true")
+    tk.add_argument("--reference", action="append", default=[], help="a photo of a subject of the video (jpg/png/webp, repeat the option), optionally followed by '|' and what the user called it"); tk.set_defaults(fn=cmd_take)
     st = sub.add_parser("status", help="show a job's stages"); st.add_argument("job"); st.set_defaults(fn=cmd_status)
     a = ap.parse_args(argv)
     cfg, caps = config.load()
