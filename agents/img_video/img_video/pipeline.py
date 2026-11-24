@@ -96,14 +96,14 @@ def do_research(job, cfg, caps):
 
 class ListSource:
     """The shots of a finished director stage, read from the job folder."""
-    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]; self.portraits = self.d.get("portraits", [])
+    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]; self.portraits = self.d.get("portraits", []); self.cleans = self.d.get("cleans", [])
     def first(self): return bool(self.d["items"])
     def items(self): yield from enumerate(self.d["items"], 1)
 
 
 class FeedSource:
     """The shots of a director that is still writing: each arrives (put) as soon as it is final, so pictures can be drawn while the next shot is being written. Messages: ("style", line), ("shot", item), ("end",), ("error", text)."""
-    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []
+    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []
     def put(self, msg): self.q.put(msg)
     def _take(self):
         msg = self.q.get()
@@ -115,6 +115,7 @@ class FeedSource:
             msg = self._take()
             if msg[0] == "style": self.style = msg[1]
             elif msg[0] == "portraits": self.portraits = msg[1]
+            elif msg[0] == "cleans": self.cleans = msg[1]
             elif msg[0] == "shot": self._first = msg[1]; return True
             elif msg[0] == "end": return False
     def items(self):
@@ -162,10 +163,20 @@ def _images(job, cfg, caps, source):
             pw, ph = sheet_size(w, h) if p.get("sheet") else (w, h)
             png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, seed); render += secs
             (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
+    replaced = {}; cleans = sorted(getattr(source, "cleans", None) or [], key=lambda c: c["number"])
+    if cleans:                                                          # a photo of an animal or thing is redrawn alone on a plain background first; that picture replaces the photo as the reference (a failure keeps the photo: the job goes on)
+        (job.dir / "clean").mkdir(exist_ok=True); photos = job.reference_paths()
+        for c in cleans:
+            k = c["number"]
+            try:
+                orig = comfy.upload(base, photos[k - 1].read_bytes(), f"orig_{job.id[:24]}_{k}{photos[k - 1].suffix}")
+                png, secs = comfy.generate_image(base, cfg["comfy"], ", ".join(part for part in (c["prompt"], cfg["policy"].get("image_text")) if part), w, h, int(fingerprint([job.id, "clean", k]), 16) % 2**31, refs=[orig]); render += secs
+                (job.dir / "clean" / f"{k}.png").write_bytes(png); replaced[k] = job.dir / "clean" / f"{k}.png"; job.log(f"  clean reference of photo {k} in {secs:.1f}s (replaces the photo as the reference)")
+            except (comfy.ComfyError, OSError, IndexError) as e: job.log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
     for i, x in source.items():
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
             if local or comfy.backend(cfg["comfy"]) != "qwen-image-21": raise comfy.ComfyError("reference photos need the qwen-image-21 picture backend on the 3090")
-            ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate(job.reference_paths() + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
+            ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
         cur, tries = x["image_prompt"], []
         for attempt in range(1 + (ver["retries"] if ver["enabled"] else 0)):

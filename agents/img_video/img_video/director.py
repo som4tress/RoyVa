@@ -100,6 +100,22 @@ def with_set(order, clause, set_no, max_refs=2):
     return order + [set_no], (clause + " " + room if clause else room)
 
 
+def clean_references(cfg, req, an, subjects):
+    """An attached photo carries its whole room into the pictures (the picture model takes it as the canvas and no sentence overrides it). For a photo that shows only animals or things (never a person: their faces must not drift),
+    the picture stage first redraws them alone on a plain background, with the photo as the reference, and that picture replaces the photo for every shot (same number). Returns [{number, prompt}]; [] when switched off
+    ([pipeline] clean_references), when pictures are not drawn by the qwen-image-21 backend on the 3090, or when no such photo is used by a character."""
+    pc = cfg.get("pipeline") or {}
+    if not pc.get("clean_references", True) or not req.get("references") or cfg["image"]["backend"] != "comfy" or comfy.backend(cfg["comfy"]) != "qwen-image-21": return []
+    used = {k for c in an.get("characters") or [] for k in c.get("photos") or []}; out = []
+    for k, subs in enumerate(subjects, 1):
+        if k not in used or not subs or not all(x.get("kind") in ("animal", "object") for x in subs): continue
+        what = [x.get("what") or x["kind"] for x in subs]; who = "; ".join(f"{w}: {x['look']}".rstrip(": ") for w, x in zip(what, subs))
+        many = len(subs) > 1
+        out.append({"number": k, "prompt": f"{who}. Only the {' and the '.join(what)} {'come' if many else 'comes'} from reference image 1, redrawn alone. Plain neutral studio background, "
+                                           + ("side by side with space between them, " if many else "centered, ") + "in a relaxed three-quarter view, framed close enough to show the face or main details, soft even light, sharp focus"})
+    return out
+
+
 def portrait_subjects(cfg, req, an, dec, n):
     """Subjects that have no photo and recur (two or more shots) are drawn ONCE as a neutral portrait, and every later picture that shows them gets that portrait as its reference, through the same path as a user's photos:
     the cast entry is marked like a photo subject (photo, photos = [its number], portrait) and the numbers continue after the user's photos. Returns the portraits to draw, [{number, id, name, prompt}]; [] when switched off
@@ -725,6 +741,10 @@ def _direct(job, cfg, caps, feed):
     if portraits:
         job.log("  portraits to draw first (the reference for every picture that shows them): " + ", ".join(f"{x['name']} (reference image {x['number']})" for x in portraits))
         if feed: feed(("portraits", portraits))
+    cleans = clean_references(cfg, req, an, describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [])
+    if cleans:
+        job.log("  clean reference(s) to draw first (the photo of an animal or thing, alone on a plain background, replaces the photo as the reference): photo " + ", ".join(str(c["number"]) for c in cleans))
+        if feed: feed(("cleans", cleans))
     if feed: feed(("style", style_line(dec["style"])))
     sh = shots(cfg, caps, req, p, an, dec, res, n, sat, job.log, feed, room["number"] if room else None); job.log(f"  wrote {len(sh)} shot specs (shot calls averaged {sum(x['secs'] for x in sh) / max(1, len(sh)):.1f}s)")
     (job.dir / "director").mkdir(exist_ok=True)                       # every step's output, for debugging: what each call produced, before the next step touched it
@@ -732,6 +752,6 @@ def _direct(job, cfg, caps, feed):
     job.write("research.json", res)
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
                                  "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
-    job.write("items.json", {**({"portraits": portraits} if portraits else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
+    job.write("items.json", {**({"portraits": portraits} if portraits else {}), **({"cleans": cleans} if cleans else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
                              "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {})} for x in sh]})
     if feed: feed(("end",))
