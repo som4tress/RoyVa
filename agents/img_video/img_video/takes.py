@@ -28,7 +28,7 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "Rules for every take: (1) every clip of a take continues the SAME action: one continuing movement, and for subjects that travel the same way of moving in every clip with a tracking camera at the same distance; "
             "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
             "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up; "
-            "but when a reference photo is attached, frame that subject large enough to keep its identity: a person or animal from the chest or waist up with the face or head large in the frame, an object filling about half the frame width. "
+            "but when a reference photo is attached, frame that subject large enough to keep its identity, which overrides the full-body default: a medium shot of a person or animal from the chest or waist up with the face or head large in the frame, an object filling about half the frame width. "
             "(3) No acrobatics, spins, jumps, handstands, close-ups, cuts or changes of shot size inside a take. "
             "(3b) Describe every motion at natural, real-time speed and name the pace (a normal walk, a brisk walk, a run); never use the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion. "
             "(4) Describe the place by its most recognisable specific features (landmarks, typical architecture, signs, typical objects); for a named city, building or world, keep one landmark of it in view in the distance, so that the place can be recognised. "
@@ -100,7 +100,7 @@ def normalize(raw, seconds, caps, has_refs, fallback=None):
 def plan(cfg, caps, query, seconds, refs=None, facts=""):
     """One call to the local model."""
     n = max(1, min(MAX_SEGMENTS, math.ceil(float(seconds) / clip_seconds(caps) - 0.02))); refs = refs or []
-    rt = (", and when a reference photo shows a subject of the request, name it as \"the <what> from reference image <number>\" (" + "; ".join(f"reference image {r['number']}: {r.get('look') or r.get('kind', '')}" for r in refs) + ")") if refs else ""
+    rt = refs_clause(refs)
     user = f"Request: {query}\n\n" + (f"Facts looked up for this request (use them, invent no others):\n{facts}\n\n" if facts else "") + PLAN_ASK.format(refs=rt, budget=budget(caps, ["male", "female"]), seconds=seconds, clips=n)
     return normalize(llm.ask_json(cfg["llm"], "You plan seamless short videos.", user, temperature=float((cfg.get("takes") or {}).get("plan_temperature", 0.15)), max_tokens=2500, check=lambda o: None if isinstance(o, dict) else "answer with a JSON object"), seconds, caps, bool(refs), fallback=query)
 
@@ -211,6 +211,30 @@ def picture_refs(text, n_refs):
     return nums, text + " The subjects look exactly like those in " + " and ".join(f"reference image {k}" for k in nums) + "."
 
 
+def choose_photos(subjects, max_refs=2):
+    """Which reference photos to send (1-based numbers): as FEW as cover everyone, the director path's rule (more references made pictures worse: duplicated people, the photos' own backgrounds). subjects = what each photo shows,
+    [[{"kind"?, "at"?, "look"?}, ...], ...]. For each kind (people first, then animals, then objects) the photo that shows the most of them; a photo that shows no one is never chosen; at most `max_refs`."""
+    best = {}
+    for n, subs in enumerate(subjects, 1):
+        counts = {}
+        for s in subs or []: k = s.get("kind") or "person"; counts[k] = counts.get(k, 0) + 1
+        for k, c in counts.items():
+            if k not in best or c > best[k][0]: best[k] = (c, n)
+    order = []
+    for k in sorted(best, key=lambda k: ({"person": 0, "animal": 1, "object": 2}.get(k, 3), k)):
+        if best[k][1] not in order: order.append(best[k][1])
+    return order[:max(1, max_refs)] if order else []
+
+
+def refs_clause(refs):
+    """What the planner is told about the chosen photos: who is where in each, and that every photographed subject is named in the picture text with its position, like the director path ("Ann (left in reference image 1)")."""
+    if not refs: return ""
+    def one(r):
+        people = r.get("people") or []; where = "; ".join(f"{p.get('at') or 'center'}: {p.get('look', '')}" for p in people if p.get("look")) if len(people) > 1 else (people[0].get("look") if people else "")
+        return f"reference image {r['number']} shows " + (where or r.get("look") or r.get("kind", ""))
+    return (", and every photographed subject must be named in the picture text with where to find it, as Name (left in reference image 1), using left, right or center (a subject alone in its photo needs no position) (" + "; ".join(one(r) for r in refs) + ")")
+
+
 def closer_text(failures):
     """One generic sentence asking for a closer framing of the subjects that were too small in a picture (by kind of reference photo)."""
     parts = []
@@ -266,12 +290,15 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
     """The whole path for one job: refs -> plan -> (voice on the CPU) || (pictures, chained clips on the 3090) -> assemble with narration and music. Returns the video's path."""
     from . import pipeline
     req = job.state["request"]; query = req["query"]; log = job.log; d = job.dir / "takes"; d.mkdir(exist_ok=True)
-    refs, cleans, subjects = [], [], []
+    refs, cleans, subjects, orig_numbers = [], [], [], []
     if job.reference_paths():
         subjects = director.describe_photos(job, cfg, query)
+        chosen = choose_photos(subjects)                                                  # as few photos as cover everyone, each person tagged with where they are in it
+        log(f"  reference photos sent: {chosen} of {len(subjects)}")
         for k, subs in enumerate(subjects, 1):
-            if subs: refs.append({"number": k, "kind": subs[0].get("kind", "person"), "what": subs[0].get("what", ""), "look": ", ".join((x.get("what") or x.get("kind") or "person") + ": " + x.get("look", "") for x in subs)[:160]})
+            if subs and k in chosen: refs.append({"number": k, "kind": subs[0].get("kind", "person"), "what": subs[0].get("what", ""), "look": ", ".join((x.get("what") or x.get("kind") or "person") + ": " + x.get("look", "") for x in subs)[:160], "people": subs})
         cleans = director.clean_references(cfg, {"references": job.reference_paths()}, {"characters": [{"photos": [r["number"]]} for r in refs]}, subjects)
+        orig_numbers = [r["number"] for r in refs]; refs = [dict(r, number=j) for j, r in enumerate(refs, 1)]           # the planner and the picture see only the chosen photos, numbered in the order they are sent
     pipeline.plan(job, cfg, caps); facts = ""; seconds = resolve_seconds(job.read("plan.json"), seconds)
     if length_note(seconds, caps): log("  " + length_note(seconds, caps))                      # the same planner as the director path decides whether facts must be looked up (and how)
     if job.read("plan.json").get("needs_web"): pipeline.do_research(job, cfg, caps); facts = director._facts(job.read("research.json"))
@@ -294,7 +321,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
                     png, secs = comfy.generate_image(base, cfg["comfy"], ", ".join(x for x in (c["prompt"], cfg["policy"].get("image_text")) if x), w, h, int(fingerprint([job.id, "clean", k]), 16) % 2**31, refs=[orig])
                     (d / f"clean{k}.png").write_bytes(png); photos[k - 1] = d / f"clean{k}.png"; log(f"  clean reference of photo {k} in {secs:.1f}s")
                 except comfy.ComfyError as e: log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
-            names = {k: comfy.upload(base, q.read_bytes(), f"tk_ref_{job.id[:20]}_{k}{q.suffix}") for k, q in enumerate(photos, 1)}
+            names = {j: comfy.upload(base, photos[o - 1].read_bytes(), f"tk_ref_{job.id[:20]}_{j}{photos[o - 1].suffix}") for j, o in enumerate(orig_numbers, 1)}       # only the chosen photos, numbered in the order they are sent
         progress.stage("images", "running"); progress.update(pictures_total=len(p["takes"]), pictures_done=0)
         for t, tk in enumerate(p["takes"]):
             nums, ptext = picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
