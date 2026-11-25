@@ -132,3 +132,4 @@ duck = true                          # lower the track while someone speaks (sid
 wan_width = 832
 wan_height = 480
 wan_steps = 4
+chain = "auto"                              # how the clips of a take are chained: "svi" (Stable Video Infinity: anchored to the take's picture + the previous clip's last latent; measured no colour/noise build-up over 8 clips, wan_svi.py), "frame" (from the last frame: colour and noise build up past ~20 s), "auto" = svi when the box has the node and LoRAs, else frame. `take --chain` overrides.

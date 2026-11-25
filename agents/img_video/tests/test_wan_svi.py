@@ -1,0 +1,55 @@
+"""wan_svi (experimental SVI chain): graph wiring only, no server. wan.py itself is untouched and pinned by its own tests."""
+import unittest
+
+from img_video import config, wan_svi
+
+CFG, CAPS = config.load(); W = CFG["wan"]; SH = {"prompt": "p", "image_name": "a.png", "seed": 3}
+
+
+class Graphs(unittest.TestCase):
+    def test_first_clip_has_no_previous_latent(self):
+        g = wan_svi.hi_graph(W, SH, 832, 480, 81, 1, None); self.assertNotIn("prev_samples", g["1200"]["inputs"]); self.assertNotIn("1103", g)
+
+    def test_later_clip_loads_the_previous_final_latent(self):
+        for g in (wan_svi.hi_graph(W, SH, 832, 480, 81, 1, "p.latent"), wan_svi.lo_graph(W, SH, "h.latent", 832, 480, 81, 16, 1, "p.latent")):
+            self.assertEqual(g["1103"]["inputs"]["latent"], "p.latent"); self.assertEqual(g["1200"]["inputs"]["prev_samples"], ["1103", 0])
+
+    def test_the_anchor_is_always_the_given_picture_encoded_at_the_clip_size(self):
+        g = wan_svi.hi_graph(W, SH, 832, 480, 81, 1, "p.latent")
+        self.assertEqual(g["1100"]["inputs"]["image"], "a.png"); self.assertEqual((g["1101"]["inputs"]["width"], g["1101"]["inputs"]["height"]), (832, 480)); self.assertEqual(g["1200"]["inputs"]["anchor_samples"], ["1102", 0])
+
+    def test_the_svi_lora_is_stacked_on_the_speed_lora_per_expert(self):
+        h = wan_svi.hi_graph(W, SH, 832, 480, 81, 1, None); l = wan_svi.lo_graph(W, SH, "h", 832, 480, 81, 16, 1, None)
+        self.assertEqual((h["20"]["inputs"]["lora_name"], h["21"]["inputs"]["lora_name"]), (W["lora_hi"], wan_svi.SVI_HI)); self.assertEqual(h["21"]["inputs"]["model"], ["20", 0]); self.assertEqual(h["9"]["inputs"]["model"], ["21", 0])
+        self.assertEqual((l["20"]["inputs"]["lora_name"], l["21"]["inputs"]["lora_name"]), (W["lora_lo"], wan_svi.SVI_LO))
+
+    def test_the_low_pass_saves_the_final_latent_and_the_video(self):
+        l = wan_svi.lo_graph(W, SH, "h", 832, 480, 81, 16, 1, None); self.assertEqual(l["3200"]["inputs"]["samples"], ["3000", 0]); self.assertEqual(l["4000"]["inputs"]["samples"], ["3000", 0]); self.assertEqual(l["4200"]["class_type"], "SaveVideo")
+
+    def test_the_director_path_graphs_are_unchanged(self):
+        from img_video import wan
+        g = wan.hi_workflow(W, [{"prompt": "p", "image_name": "a.png", "seed": 1}], 576, 320, 81); self.assertNotIn("21", g); self.assertEqual(g["1200"]["class_type"], "WanImageToVideo")
+
+
+class Refresh(unittest.TestCase):
+    def run_chain(self, refresh_every, n=7):
+        from unittest import mock
+        import tempfile
+        from pathlib import Path
+        uploads, shots = [], []
+        def fake_upload(base, data, name): uploads.append(name); return name
+        def fake_multi(base, wf, timeout, **k):
+            if "1100" in wf and "2200" in wf: shots.append(wf["1100"]["inputs"]["image"])
+            return ({"4200": b"v"}, {"2200": b"l", "3200": b"l"})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(wan_svi.wan, "upload", fake_upload), mock.patch.object(wan_svi.wan, "run_multi", fake_multi), \
+             mock.patch.object(wan_svi.comfy, "wait_until_free"), mock.patch.object(wan_svi, "check"), mock.patch.object(wan_svi, "last_frame", lambda s, t: (Path(t).write_bytes(b"png"), t)[1]):
+            a = Path(d) / "a.png"; a.write_bytes(b"x"); wan_svi.chain(CFG, CAPS, a, ["m"] * n, Path(d) / "o", (832, 480), refresh_every=refresh_every)
+        return shots
+
+    def test_no_refresh_keeps_the_original_anchor(self): self.assertEqual(set(self.run_chain(0)), {"svi_anchor.png"})
+
+    def test_refresh_every_3_changes_the_anchor_at_clips_3_and_6(self):
+        s = self.run_chain(3); self.assertEqual(s, ["svi_anchor.png"] * 3 + ["svi_anchor3.png"] * 3 + ["svi_anchor6.png"])
+
+
+if __name__ == "__main__": unittest.main()

@@ -48,6 +48,9 @@ HY=https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged/resolve/main/spl
 for set in "${@:-5b}"; do
  echo "=== $set"
  case "$set" in
+  svi) K=https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Stable-Video-Infinity/v2.0   # Stable Video Infinity 2.0 PRO: long-video LoRAs for Wan 2.2 I2V (HIGH/LOW), ~1.2 GB each
+      get $K/SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors loras SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors
+      get $K/SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors loras SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors ;;
   5b) get $R/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors diffusion_models wan2.2_ti2v_5B_fp16.safetensors
       get $R/vae/wan2.2_vae.safetensors vae wan2.2_vae.safetensors ;;
   14b-i2v) get $R/vae/wan_2.1_vae.safetensors vae wan_2.1_vae.safetensors

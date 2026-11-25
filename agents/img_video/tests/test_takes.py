@@ -89,12 +89,61 @@ class Chain(unittest.TestCase):
                 return {"total": 1.0}
             def lastframe(src, dst): Path(dst).write_bytes(b"last"); return dst
             with mock.patch.object(takes.wan, "animate", side_effect=animate), mock.patch.object(takes, "last_frame", side_effect=lastframe):
-                clips = takes.chain(CFG, CAPS, plan, {0: d / "take0.png"}, d, lambda m: None)
+                clips = takes.chain(CFG, CAPS, plan, {0: d / "take0.png"}, d, lambda m: None, mode="frame")
         self.assertEqual(len(calls), 2); self.assertEqual(calls[0], [(str(d / "take0.png"), "m1")]); self.assertTrue(calls[1][0][0].endswith("take0_seg0_last.png")); self.assertEqual(calls[1][0][1], "m2"); self.assertEqual(len(clips[0]), 2)
 
     def test_a_longer_chain_uses_the_wan_settings_of_the_takes_section_only(self):
         c = copy.deepcopy(CFG); c["takes"] = {"wan_width": 832, "wan_height": 480, "wan_steps": 4}; got = takes.wan_cfg(c, CAPS); self.assertEqual(got[0]["wan"]["steps"], 4); self.assertEqual(got[1], (832, 480)); self.assertEqual(CFG["wan"]["steps"], 3)
         bare = copy.deepcopy(CFG); bare.pop("takes", None); self.assertEqual(takes.wan_cfg(bare, CAPS)[0]["wan"]["steps"], CFG["wan"]["steps"])        # no [takes] section: the director path's settings
+
+
+class ChainMode(unittest.TestCase):
+    PLAN = {"takes": [{"picture": "a", "segments": 2}, {"picture": "b", "segments": 1}], "motions": ["m1", "m2", "m3"]}
+
+    def plan(self): return takes.normalize(self.PLAN, 15, CAPS, False)
+
+    def test_the_mode_is_the_argument_then_the_config_then_auto(self):
+        c = copy.deepcopy(CFG); c["takes"] = {"chain": "frame"}
+        self.assertEqual(takes.chain_mode(c, "svi"), "svi"); self.assertEqual(takes.chain_mode(c, None), "frame")
+        bare = copy.deepcopy(CFG); bare.get("takes", {}).pop("chain", None); self.assertEqual(takes.chain_mode(bare, None), "auto")
+        with self.assertRaises(ValueError): takes.chain_mode(CFG, "fast")
+
+    def run_chain(self, mode, svi_ok=True):
+        plan = self.plan(); svi_calls, animate_calls, logs = [], [], []
+        def svi_chain(cfg, caps, anchor, motions, out_dir, size, log=None, motion_count=1, tag="svi", seed=1000, refresh_every=0, prefix="clip"):
+            svi_calls.append((str(anchor), list(motions), seed, tag, prefix)); return [Path(out_dir) / f"{prefix}{k}.mp4" for k in range(len(motions))]
+        def check(cfg, w):
+            if not svi_ok: raise takes.comfy.ComfyError("node missing")
+        def animate(cfg, caps, shots, size, tag, out_for, log=None):
+            animate_calls.append(len(shots))
+            for s in shots: out_for(s["i"]).write_bytes(b"mp4")
+            return {}
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); first = {0: d / "t0.png", 1: d / "t1.png"}
+            for f in first.values(): f.write_bytes(b"png")
+            with mock.patch.object(takes.wan_svi, "chain", svi_chain), mock.patch.object(takes.wan_svi, "check", check), mock.patch.object(takes.wan, "animate", animate), \
+                 mock.patch.object(takes, "last_frame", lambda s, t: (Path(t).write_bytes(b"x"), t)[1]):
+                clips = takes.chain(CFG, CAPS, plan, first, d, logs.append, mode=mode)
+        return clips, svi_calls, animate_calls, logs
+
+    def test_svi_runs_each_take_from_its_own_picture_with_its_own_motions_and_seed(self):
+        clips, svi, anim, _ = self.run_chain("svi")
+        self.assertEqual([(c[1], c[2] != 0) for c in svi], [(["m1", "m2"], True), (["m3"], True)]); self.assertTrue(svi[0][0].endswith("t0.png") and svi[1][0].endswith("t1.png"))
+        self.assertNotEqual(svi[0][2], svi[1][2]); self.assertNotEqual(svi[0][3], svi[1][3]); self.assertEqual(anim, [])                  # no last-frame chaining at all
+        self.assertEqual([len(clips[0]), len(clips[1])], [2, 1]); self.assertTrue(clips[0][0].name.startswith("clip_t0_s"))
+
+    def test_auto_uses_svi_when_the_box_has_it(self):
+        _, svi, anim, _ = self.run_chain("auto"); self.assertEqual(len(svi), 2); self.assertEqual(anim, [])
+
+    def test_auto_falls_back_to_the_last_frame_chain_and_says_so_when_svi_is_missing(self):
+        clips, svi, anim, logs = self.run_chain("auto", svi_ok=False)
+        self.assertEqual(svi, []); self.assertTrue(anim); self.assertTrue(any("last-frame" in m for m in logs)); self.assertEqual([len(clips[0]), len(clips[1])], [2, 1])
+
+    def test_an_explicit_svi_with_no_svi_on_the_box_is_an_error_not_a_silent_fallback(self):
+        with self.assertRaises(takes.comfy.ComfyError): self.run_chain("svi", svi_ok=False)
+
+    def test_frame_never_touches_svi(self):
+        _, svi, anim, _ = self.run_chain("frame"); self.assertEqual(svi, []); self.assertTrue(anim)
 
 
 class Audio(unittest.TestCase):
@@ -123,6 +172,10 @@ class Cli(unittest.TestCase):
         from img_video import cli
         p = cli.build_parser() if hasattr(cli, "build_parser") else None
         src = open(cli.__file__).read(); self.assertIn('"take"', src); self.assertIn("--reference", src); self.assertIn("cmd_run", src)
+
+    def test_the_take_command_takes_a_chain_option_with_three_values(self):
+        from img_video import cli
+        src = open(cli.__file__).read(); self.assertIn("--chain", src); self.assertIn("choices=[\"auto\", \"svi\", \"frame\"]", src); self.assertIn("chain_arg=a.chain", src)
 
 
 if __name__ == "__main__": unittest.main()

@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import comfy, config, director, guard, llm, music, verify, video, voices, wan
+from . import comfy, config, director, guard, llm, music, verify, video, voices, wan, wan_svi
 from .jobs import Job, fingerprint
 
 MAX_SEGMENTS = 12          # clips per video (about a minute)
@@ -100,9 +100,31 @@ def last_frame(src, dst):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.12", "-i", str(src), "-update", "1", "-frames:v", "1", str(dst)], check=True); return dst
 
 
-def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9"):
-    """{take: [clip paths]}: clip 0 of a take starts from its picture, every later clip from the last frame of the one before."""
-    c2, size = wan_cfg(cfg, caps, aspect); d = Path(d); start = {t: Path(p) for t, p in first.items()}; clips = {t: [] for t in range(len(plan["takes"]))}
+CHAIN_MODES = ("auto", "svi", "frame")
+
+
+def chain_mode(cfg, arg=None):
+    """The chaining mode: the argument, else [takes] chain, else "auto" (SVI when the box has it, else last-frame chaining)."""
+    m = arg or (cfg.get("takes") or {}).get("chain") or "auto"
+    if m not in CHAIN_MODES: raise ValueError(f"chain must be one of {', '.join(CHAIN_MODES)}, not {m!r}")
+    return m
+
+
+def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None):
+    """{take: [clip paths]}. "svi": every clip of a take is anchored to the take's picture plus the last latent frame of the previous clip (no decay measured over 8 clips, wan_svi.py);
+    "frame": clip 0 of a take starts from its picture, every later clip from the last frame of the one before (colour and noise build up past ~20 s); "auto": svi when the box has it, else frame."""
+    mode = chain_mode(cfg, mode); c2, size = wan_cfg(cfg, caps, aspect); d = Path(d)
+    if mode in ("auto", "svi"):
+        try: wan_svi.check(c2, c2["wan"]); mode = "svi"
+        except comfy.ComfyError as e:
+            if mode == "svi": raise
+            log(f"  SVI is not available on the box ({str(e)[:100]}): using last-frame chaining"); mode = "frame"
+    if mode == "svi":
+        by = {t: [] for t in range(len(plan["takes"]))}
+        for rnd in schedule(plan):
+            for c in rnd: by[c["take"]].append(c["motion"])
+        return {t: wan_svi.chain(c2, caps, first[t], ms, d, size, log, tag=f"{tag}t{t}", seed=1000 + 100 * t, prefix=f"clip_t{t}_s") for t, ms in by.items()}
+    start = {t: Path(p) for t, p in first.items()}; clips = {t: [] for t in range(len(plan["takes"]))}
     for r, rnd in enumerate(schedule(plan)):
         shots = [{"i": n, "image": str(start[c["take"]]), "motion": c["motion"]} for n, c in enumerate(rnd, 1)]
         out = {n: d / f"clip_t{c['take']}_s{c['seg']}.mp4" for n, c in enumerate(rnd, 1)}
@@ -163,7 +185,7 @@ def _storyboard(job, cfg, caps, p):
     video.vdir(job); job.write("video/storyboard.json", {"narrated": True, "shots": shots}); return [s["i"] for s in shots]
 
 
-def run(job, cfg, caps, seconds, aspect="16:9"):
+def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
     """The whole path for one job: refs -> plan -> (voice on the CPU) || (pictures, chained clips on the 3090) -> assemble with narration and music. Returns the video's path."""
     from . import pipeline
     req = job.state["request"]; query = req["query"]; log = job.log; d = job.dir / "takes"; d.mkdir(exist_ok=True)
@@ -205,7 +227,7 @@ def run(job, cfg, caps, seconds, aspect="16:9"):
                 log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:160]))
                 if ok: break
             first[t] = d / f"take{t}.png"
-        clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect)
+        clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect, mode=chain_arg)
     if fv: fv.result()
     segs = []
     for t in range(len(p["takes"])):
