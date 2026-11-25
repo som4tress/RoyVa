@@ -24,6 +24,10 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "\"narrators\": [when narrated and the request names the speakers or their gender: {{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}}; otherwise an empty list], "
             "\"lines\": [when narrated, one entry per clip: {{\"speaker\": a narrator id or an empty string, \"emotion\": a word such as calm, excited or dry, \"text\": the words spoken during that clip, at most {budget} characters, plain facts or story, no stage directions}}; otherwise an empty list], "
             "\"music\": the mood of background music in a few words, or null when the request wants none}}.\n"
+            "Rules for every take: (1) every clip of a take continues the SAME action: one continuing movement, and for subjects that travel the same way of moving in every clip with a tracking camera at the same distance; "
+            "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
+            "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up. "
+            "(3) No acrobatics, spins, jumps, handstands, close-ups, cuts or changes of shot size inside a take.\n"
             "The video is {seconds} seconds long, so {clips} clips.\n")
 
 
