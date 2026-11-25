@@ -64,3 +64,24 @@ class Refresh(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+
+class SharedHelpers(unittest.TestCase):
+    def test_a_chained_clip_gets_the_tempo_only_budget_and_takes_uses_the_shared_one(self):
+        from img_video import takes, video
+        self.assertLess(video.narration_budget(CAPS, [], tempo_only=True), video.narration_budget(CAPS, []))
+        self.assertEqual(takes.budget(CAPS, ["female"]), video.narration_budget(CAPS, ["female"], tempo_only=True))
+
+    def test_one_copy_of_each_join_helper(self):
+        from img_video import takes, video
+        self.assertIs(takes.line_starts, video.line_starts); self.assertIs(takes._join, video.overlap_join); self.assertIs(takes.last_frame, wan_svi.last_frame)
+
+    def test_a_long_motion_is_cut_to_the_owner_limit_before_it_reaches_the_box(self):
+        from unittest import mock
+        sent = []
+        def run_multi(base, wf, timeout): sent.append(wf["1000"]["inputs"]["text"]); return ({"4200": b"v"}, {"2200": b"l", "3200": b"l"})
+        import tempfile, pathlib
+        d = pathlib.Path(tempfile.mkdtemp()); a = d / "a.png"; a.write_bytes(b"x")
+        with mock.patch.object(wan_svi, "check"), mock.patch.object(wan_svi.comfy, "wait_until_free"), mock.patch.object(wan_svi.wan, "upload", return_value="n"), mock.patch.object(wan_svi.wan, "run_multi", side_effect=run_multi):
+            wan_svi.chain(CFG, CAPS, a, ["word " * 200], d, (832, 480))
+        self.assertTrue(sent and all(len(s) <= 490 for s in sent))

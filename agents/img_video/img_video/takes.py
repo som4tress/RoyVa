@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import comfy, config, director, guard, llm, music, progress, verify, video, voices, wan, wan_svi
 from .jobs import Job, fingerprint
+from .video import _dur, audio_graph, join_filter, line_starts, nominal_durs, overlap_join as _join      # shared with the director's assembly
 
 MAX_SEGMENTS = 12          # clips per video (about a minute)
 MAX_TAKES = 3
@@ -56,11 +57,8 @@ def resolve_seconds(plan, arg):
 
 
 def budget(caps, genders):
-    """Characters a narration line may have: the clip's length (the voice may be sped up slightly, never cut) minus the lead-in and tail, at the slowest narrator's measured speaking rate."""
-    v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
-    known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
-    if known: rate = min(known)
-    return int((clip_seconds(caps) * v["max_tempo"] - p["lead_seconds"] - p["tail_seconds"]) * rate)
+    """Characters a narration line may have on a chained clip (the picture is never slowed): video.narration_budget at the voice's speed-up only."""
+    return video.narration_budget(caps, genders, tempo_only=True)
 
 
 def _cut(text, n):
@@ -125,8 +123,7 @@ def wan_cfg(cfg, caps, aspect="16:9"):
     return c, size
 
 
-def last_frame(src, dst):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.12", "-i", str(src), "-update", "1", "-frames:v", "1", str(dst)], check=True); return dst
+last_frame = wan_svi.last_frame
 
 
 CHAIN_MODES = ("auto", "svi", "frame")
@@ -171,19 +168,6 @@ def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None, on
     return clips
 
 
-def line_starts(clip_durs, audio_durs, lead, tail):
-    """When each line starts: at its clip's start plus the lead-in, but never before the previous line has ended."""
-    starts, t, prev_end = [], 0.0, 0.0
-    for c, a in zip(clip_durs, audio_durs):
-        s = max(t + lead, prev_end + tail if starts else 0.0); starts.append(round(s, 3)); prev_end = s + a; t += c
-    return starts
-
-
-def audio_graph(starts, ducked=False, tempos=None):
-    ms = [f"[{k}:a]atempo={(tempos[k - 1] if tempos else 1.0):.3f},adelay={int(round(s * 1000))}|{int(round(s * 1000))},loudnorm=I=-16:TP=-1.5:LRA=11[a{k}]" for k, s in enumerate(starts, 1)]
-    return ";".join(ms) + ";" + "".join(f"[a{k}]" for k in range(1, len(starts) + 1)) + f"amix=inputs={len(starts)}:duration=longest:normalize=0[a]"
-
-
 def pick_music(cfg, mood):
     """A track for the mood; when none fits, a random track of the library (background music, never vocals); none when there is no library or no music is wanted."""
     if not mood: return None
@@ -192,7 +176,6 @@ def pick_music(cfg, mood):
     return music.choose(cfg, {"mood": mood}) or random.choice(lib)
 
 
-def _dur(f): return video._dur(f)
 
 
 def _picture_refs(text, n_refs):
@@ -249,23 +232,6 @@ def fit_prompt(scene, extra, image_text, cap=490):
     tail = (extra or "") + (", " + image_text if image_text else ""); room = cap - len(tail)
     if len(scene) > room: scene = scene[:max(0, room)].rsplit(" ", 1)[0].rstrip(" ,;.")
     return scene + tail
-
-
-def join_filter(n, frames, fps, skip):
-    """ffmpeg filter that fades n clips of `frames` frames into one, each fade across the `skip` overlap frames (None for one clip)."""
-    if n < 2: return None
-    parts, length = [], frames
-    for k in range(1, n):
-        a = "[0:v]" if k == 1 else f"[x{k - 1}]"; parts.append(f"{a}[{k}:v]xfade=transition=fade:duration={skip / fps}:offset={(length - skip) / fps}[x{k}]"); length += frames - skip
-    return ";".join(parts)
-
-
-def nominal_durs(n, frames, fps, skip): return [frames / fps] + [(frames - skip) / fps] * (n - 1)
-
-
-def _join(clips, dst, frames, fps, skip):
-    g = join_filter(len(clips), frames, fps, skip)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for c in clips for x in ("-i", str(c))], "-filter_complex", g, "-map", f"[x{len(clips) - 1}]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-preset", "fast", str(dst)], check=True)
 
 
 def _convert(src, dst, caps, aspect):

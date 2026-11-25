@@ -52,13 +52,15 @@ def fit_size(path, max_bytes, audio_bps=160_000):
     tmp.replace(path); return True
 
 
-def narration_budget(caps, genders=None):
+def narration_budget(caps, genders=None, tempo_only=False):
     """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate. The rate is the default voice's unless
+    tempo_only: the clip is chained to the next and is never slowed: only the voice's speed-up (max_tempo) gives room.
     `genders` names reference voices with a measured rate (capabilities tts_chars_per_second_voices): then the slowest of them sets it (the reference voices are slower than the default one)."""
     v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
     known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
     if known: rate = min(known)
-    return int((clip_seconds(caps) * v["max_slow"] - p["lead_seconds"] - p["tail_seconds"]) * rate)
+    room = v["max_tempo"] if tempo_only else v["max_slow"]
+    return int((clip_seconds(caps) * room - p["lead_seconds"] - p["tail_seconds"]) * rate)
 
 
 def storyboard(job, cfg, caps):
@@ -159,3 +161,33 @@ def assemble(job, cfg, caps):
     if cut: job.log(f"  WARNING: narration of shot(s) {cut} runs past its clip and was cut")
     job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sb["music"]["id"]} if sb.get("music") else {}),
                              "shots": [{k: v2 for k, v2 in r.items() if k != "seg"} for r in report]})
+
+
+def line_starts(clip_durs, audio_durs, lead, tail):
+    """When each line starts: at its clip's start plus the lead-in, but never before the previous line has ended."""
+    starts, t, prev_end = [], 0.0, 0.0
+    for c, a in zip(clip_durs, audio_durs):
+        s = max(t + lead, prev_end + tail if starts else 0.0); starts.append(round(s, 3)); prev_end = s + a; t += c
+    return starts
+
+
+def audio_graph(starts, ducked=False, tempos=None):
+    ms = [f"[{k}:a]atempo={(tempos[k - 1] if tempos else 1.0):.3f},adelay={int(round(s * 1000))}|{int(round(s * 1000))},loudnorm=I=-16:TP=-1.5:LRA=11[a{k}]" for k, s in enumerate(starts, 1)]
+    return ";".join(ms) + ";" + "".join(f"[a{k}]" for k in range(1, len(starts) + 1)) + f"amix=inputs={len(starts)}:duration=longest:normalize=0[a]"
+
+
+def join_filter(n, frames, fps, skip):
+    """ffmpeg filter that fades n clips of `frames` frames into one, each fade across the `skip` overlap frames (None for one clip)."""
+    if n < 2: return None
+    parts, length = [], frames
+    for k in range(1, n):
+        a = "[0:v]" if k == 1 else f"[x{k - 1}]"; parts.append(f"{a}[{k}:v]xfade=transition=fade:duration={skip / fps}:offset={(length - skip) / fps}[x{k}]"); length += frames - skip
+    return ";".join(parts)
+
+
+def nominal_durs(n, frames, fps, skip): return [frames / fps] + [(frames - skip) / fps] * (n - 1)
+
+
+def overlap_join(clips, dst, frames, fps, skip):
+    g = join_filter(len(clips), frames, fps, skip)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for c in clips for x in ("-i", str(c))], "-filter_complex", g, "-map", f"[x{len(clips) - 1}]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-preset", "fast", str(dst)], check=True)

@@ -4,7 +4,9 @@ Same two-job design as wan.py (high-noise expert, then low-noise expert); the lo
 Needs on the box: the SVI HIGH/LOW LoRAs (fetch-svi.sh) and the one-file node WanImageToVideoSVIProLocal (svi-node.sh + ComfyUI restart)."""
 import time
 
-from . import comfy, wan, wsprobe
+from . import comfy, guard, wan, wsprobe
+
+MOTION_CAP = 490          # the owner's hard limit for any prompt sent to the 3090 (box resets); the graph-wide ceiling in guard is higher
 
 SVI_NODE = "WanImageToVideoSVIProLocal"
 SVI_HI = "SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors"
@@ -78,7 +80,7 @@ def chain(cfg, caps, anchor_png, motions, out_dir, size, log=lambda m: None, mot
     for k, motion in enumerate(motions):
         if refresh_every and k and k % refresh_every == 0:
             anchor = wan.upload(base, open(last_frame(clips[-1], out_dir / f"anchor{k}.png"), "rb").read(), f"{tag}_anchor{k}.png")
-        t0 = time.time(); shot = {"prompt": motion, "image_name": anchor, "seed": seed + k}; use_prev = prev if motion_count else None
+        t0 = time.time(); shot = {"prompt": guard.cut(motion, MOTION_CAP), "image_name": anchor, "seed": seed + k}; use_prev = prev if motion_count else None
         _, lat = wan.run_multi(base, hi_graph(w, shot, width, height, frames, motion_count, use_prev), w["timeout"]); hi = wan.upload(base, lat["2200"], f"{tag}_hi{k}.latent")
         vids, fin = wan.run_multi(base, lo_graph(w, shot, hi, width, height, frames, fps, motion_count, use_prev), w["timeout"])
         p = out_dir / f"{prefix}{k}.mp4"; p.write_bytes(vids["4200"]); clips.append(p); prev = wan.upload(base, fin["3200"], f"{tag}_final{k}.latent")
