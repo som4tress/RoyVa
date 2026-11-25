@@ -1,0 +1,18 @@
+{
+ "name": "upbeat_magical_pop",
+ "liked_by_owner": "2026-11-25 (the Leo song; 'absolutely stunning')",
+ "caption": "upbeat magical orchestral pop song, playful celesta and bright strings, light percussion, whimsical and adventurous, cheerful warm vocals, catchy chorus",
+ "lyrics_example": "[Verse 1]\nLeo's got a lantern, tail held high\nUp the moving staircases, watch him fly\nCandles in the rafters, stars on the stone\nA castle full of magic and he's not alone\n\n[Chorus]\nRun, Leo, run through the halls tonight\nChase the little sparkles, chase the light\nPaws on the floor and the spell is on\nHey Leo, hey Leo, adventure's calling on\n\n[Verse 2]\nPast the sleepy portraits, round the tower stair\nA wizard friend beside him, magic in the air\nEvery door swings open, every secret waits\nA happy Labrador wagging at the gates\n\n[Chorus]\nRun, Leo, run through the halls tonight\nChase the little sparkles, chase the light\nPaws on the floor and the spell is on\nHey Leo, hey Leo, adventure's calling on",
+ "bpm": 120,
+ "duration_seconds": 60,
+ "seed": 42,
+ "batch_size": 2,
+ "model": "ACE-Step 1.5 turbo DiT + 5Hz LM 1.7B, thinking off",
+ "how_to_get_the_same_tune": "same caption, same lyrics, bpm 120, seed 42; a different seed gives a new tune in the same style",
+ "what_makes_it_catchy": [
+  "style words: upbeat, pop, playful, bright strings and celesta, light percussion, cheerful warm vocals, catchy chorus",
+  "chorus is a short repeated hook: 4 short rhythmic lines, the last one repeats the name ('Hey Leo, hey Leo, ...')",
+  "structure: Verse 1, Chorus, Verse 2, Chorus (the chorus returns unchanged)",
+  "tempo 120 bpm"
+ ]
+}
