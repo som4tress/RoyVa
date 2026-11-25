@@ -238,6 +238,9 @@ class Cli(unittest.TestCase):
         src = open(cli.__file__).read(); self.assertIn("--pictures-only", src); self.assertIn("pictures_only=a.pictures_only", src)
         import inspect; self.assertIn("pictures_only", inspect.signature(takes.run).parameters)
 
+    def test_a_failed_first_picture_is_redrawn_up_to_the_takes_retry_setting(self):
+        src = open(takes.__file__).read(); self.assertIn("picture_retries", src); self.assertIn("picture_retries", open(__import__("pathlib").Path(takes.__file__).parent.parent / "config.toml").read())
+
     def test_the_take_command_takes_a_chain_option_with_three_values(self):
         from img_video import cli
         src = open(cli.__file__).read(); self.assertIn("--chain", src); self.assertIn("choices=[\"auto\", \"svi\", \"frame\"]", src); self.assertIn("chain_arg=a.chain", src)

@@ -44,6 +44,14 @@ class Pose(unittest.TestCase):
     def test_a_good_pose_passes_and_a_missing_answer_passes(self):
         self.assertEqual(check(pose_answer(True), {**EXP, "pose": POSE})[0], (True, [])); self.assertEqual(check(answer(), {**EXP, "pose": POSE})[0], (True, []))
 
+    def test_an_implausible_size_next_to_another_subject_fails_too(self):
+        a = json.dumps({"place_ok": True, "counts": {"Leo": 1, "Maya": 1}, "pose_ok": True, "size_ok": False})
+        ok, problems = check(a, {**EXP, "pose": POSE})[0]; self.assertFalse(ok); self.assertTrue(any("size" in p for p in problems), problems)
+        b = json.dumps({"place_ok": True, "counts": {"Leo": 1, "Maya": 1}, "pose_ok": True, "size_ok": True}); self.assertEqual(check(b, {**EXP, "pose": POSE})[0], (True, []))
+
+    def test_the_question_asks_for_size_ok_only_with_a_pose(self):
+        _, look = check(pose_answer(True), {**EXP, "pose": POSE}); self.assertIn("size_ok", look.call_args[0][2]); _, plain = check(answer()); self.assertNotIn("size_ok", plain.call_args[0][2])
+
     def test_the_pose_wording_names_no_topic(self):
         low = verify.POSE_ASK.lower()
         for w in ("paris", "dog", "harry", "hogwarts", "car", "news", "weather", "dance"): self.assertNotIn(w, low)

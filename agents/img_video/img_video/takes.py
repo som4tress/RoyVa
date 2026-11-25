@@ -256,7 +256,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
             nums, ptext = picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
             prompt = ", ".join(x for x in (ptext, cfg["policy"].get("image_text")) if x)
             checking = (cfg.get("pipeline") or {}).get("picture_check", True)
-            for attempt in range(2 if checking else 1):
+            for attempt in range(1 + int((cfg.get("takes") or {}).get("picture_retries", 2)) if checking else 1):
                 png, secs = comfy.generate_image(base, cfg["comfy"], prompt, w, h, int(fingerprint([job.id, "take", t, attempt]), 16) % 2**31, **kw); (d / f"take{t}.png").write_bytes(png); log(f"  picture of take {t + 1} in {secs:.1f}s" + (" (redrawn)" if attempt else ""))
                 if not checking: break
                 subs = [{"name": r["what"], "look": r["look"]} for r in refs if r["number"] in nums and r["kind"] in ("animal", "object") and r["what"]]

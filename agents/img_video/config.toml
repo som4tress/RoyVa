@@ -132,4 +132,5 @@ duck = true                          # lower the track while someone speaks (sid
 wan_width = 832
 wan_height = 480
 wan_steps = 4
+picture_retries = 2                       # redraws of a take's first picture when the check fails (wrong place, a subject missing or doubled, sitting when it should move, implausible size): SVI keeps this picture for the whole take, and these failures were about 1 in 3 draws
 chain = "auto"                              # how the clips of a take are chained: "svi" (Stable Video Infinity: anchored to the take's picture + the previous clip's last latent; measured no colour/noise build-up over 8 clips, wan_svi.py), "frame" (from the last frame: colour and noise build up past ~20 s), "auto" = svi when the box has the node and LoRAs, else frame. `take --chain` overrides.
