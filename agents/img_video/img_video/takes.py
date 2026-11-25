@@ -82,7 +82,7 @@ def plan(cfg, caps, query, seconds, refs=None, facts=""):
     n = max(1, min(MAX_SEGMENTS, math.ceil(float(seconds) / clip_seconds(caps) - 0.02))); refs = refs or []
     rt = (", and when a reference photo shows a subject of the request, name it as \"the <what> from reference image <number>\" (" + "; ".join(f"reference image {r['number']}: {r.get('look') or r.get('kind', '')}" for r in refs) + ")") if refs else ""
     user = f"Request: {query}\n\n" + (f"Facts looked up for this request (use them, invent no others):\n{facts}\n\n" if facts else "") + PLAN_ASK.format(refs=rt, budget=budget(caps, ["male", "female"]), seconds=seconds, clips=n)
-    return normalize(llm.ask_json(cfg["llm"], "You plan seamless short videos.", user, temperature=0.4, max_tokens=2500, check=lambda o: None if isinstance(o, dict) else "answer with a JSON object"), seconds, caps, bool(refs), fallback=query)
+    return normalize(llm.ask_json(cfg["llm"], "You plan seamless short videos.", user, temperature=float((cfg.get("takes") or {}).get("plan_temperature", 0.15)), max_tokens=2500, check=lambda o: None if isinstance(o, dict) else "answer with a JSON object"), seconds, caps, bool(refs), fallback=query)
 
 
 def schedule(plan):

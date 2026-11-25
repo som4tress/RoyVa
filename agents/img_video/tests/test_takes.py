@@ -238,6 +238,9 @@ class Cli(unittest.TestCase):
         src = open(cli.__file__).read(); self.assertIn("--pictures-only", src); self.assertIn("pictures_only=a.pictures_only", src)
         import inspect; self.assertIn("pictures_only", inspect.signature(takes.run).parameters)
 
+    def test_the_planner_temperature_comes_from_the_takes_section_and_is_low(self):
+        self.assertIn("plan_temperature", open(takes.__file__).read()); self.assertLessEqual(float(CFG["takes"]["plan_temperature"]), 0.2)
+
     def test_a_failed_first_picture_is_redrawn_up_to_the_takes_retry_setting(self):
         src = open(takes.__file__).read(); self.assertIn("picture_retries", src); self.assertIn("picture_retries", open(__import__("pathlib").Path(takes.__file__).parent.parent / "config.toml").read())
 
