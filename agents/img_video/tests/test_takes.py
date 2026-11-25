@@ -147,23 +147,26 @@ class ChainMode(unittest.TestCase):
 
 
 class Overlap(unittest.TestCase):
-    """An SVI clip begins by replaying the last 5 frames of the previous clip (measured: frames 1-5 of a clip match the previous clip's frames 77-81 at PSNR 35-38), so the motion steps back
-    ~0.3 s at every join (a jerk every ~5 s). Dropping exactly those frames from every clip after a take's first removes it; dropping more makes it worse (measured)."""
+    """An SVI clip begins by replaying the last 5 frames of the previous clip (measured: frames 1-5 of a clip match the previous clip's frames 77-81 at PSNR 35-38)."""
     def test_the_overlap_is_the_anchor_frame_plus_four_per_carried_latent_frame(self):
         self.assertEqual(takes.wan_svi.overlap_frames(1), 5); self.assertEqual(takes.wan_svi.overlap_frames(2), 9); self.assertEqual(takes.wan_svi.overlap_frames(0), 0)
 
-    def convert_cmd(self, **kw):
-        with mock.patch.object(takes.subprocess, "run") as run: takes._convert("in.mp4", "out.mp4", CAPS, "16:9", **kw)
-        return run.call_args[0][0]
+    def test_the_chain_reports_the_overlap_only_for_svi(self):
+        t = ChainMode(); self.assertEqual(t.run_chain("svi")[0].skip, 5); self.assertEqual(t.run_chain("frame")[0].skip, 0)
 
-    def test_skip_trims_before_the_interpolation_and_zero_leaves_the_old_command_alone(self):
-        vf = self.convert_cmd(skip=5)[self.convert_cmd(skip=5).index("-vf") + 1]; self.assertTrue(vf.startswith("trim=start_frame=5,setpts=PTS-STARTPTS,minterpolate="))
-        old = self.convert_cmd()[self.convert_cmd().index("-vf") + 1]; self.assertTrue(old.startswith("minterpolate=")); self.assertEqual(self.convert_cmd(skip=0), self.convert_cmd())
 
-    def test_the_chain_reports_the_frames_to_drop_only_for_svi_and_only_after_a_takes_first_clip(self):
-        t = ChainMode(); svi, _, _, _ = t.run_chain("svi")[0:4]; fr = t.run_chain("frame")[0]
-        self.assertEqual(svi.skip, 5); self.assertEqual(fr.skip, 0)
-        self.assertEqual([takes.skip_for(svi, s) for s in (0, 1, 2)], [0, 5, 5]); self.assertEqual([takes.skip_for(fr, s) for s in (0, 1)], [0, 0])
+class Join(unittest.TestCase):
+    """SVI clips overlap by 5 frames (wan_svi.overlap_frames). Cutting them left 3-6x jumps at the joins; fading across the overlap (xfade) measured 1.5-3.2x on real clips, cutting 2.2-3.7x, nothing 2.9-5.3x."""
+    def test_one_fade_per_join_each_starting_where_the_previous_clip_still_has_the_overlap_left(self):
+        g = takes.join_filter(4, frames=81, fps=16, skip=5)
+        self.assertEqual(g.count("xfade="), 3); self.assertIn("duration=0.3125", g)
+        offs = [float(x.split("offset=")[1].split("[")[0]) for x in g.split(";")]; self.assertEqual(offs, [4.75, 9.5, 14.25])          # (81-5)/16, then 76 more frames each
+        self.assertTrue(g.endswith("[x3]")); self.assertTrue(g.startswith("[0:v][1:v]xfade"))
+
+    def test_clip_durations_account_for_the_overlap_of_every_clip_after_the_first(self):
+        self.assertEqual(takes.nominal_durs(3, 81, 16, 5), [81 / 16, 76 / 16, 76 / 16]); self.assertEqual(takes.nominal_durs(2, 81, 16, 0), [81 / 16, 81 / 16])
+
+    def test_a_single_clip_needs_no_join(self): self.assertIsNone(takes.join_filter(1, 81, 16, 5))
 
 
 class Audio(unittest.TestCase):

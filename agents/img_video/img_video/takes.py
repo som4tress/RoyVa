@@ -104,11 +104,9 @@ CHAIN_MODES = ("auto", "svi", "frame")
 
 
 class Clips(dict):
-    """{take: [clip paths]} plus `skip`: frames to drop from every clip after a take's first (the SVI overlap; 0 for last-frame chaining)."""
+    """{take: [clip paths]} plus `skip`: the frames at the start of every clip after a take's first that replay the previous clip's end (the SVI overlap; 0 for last-frame chaining)."""
     skip = 0
 
-
-def skip_for(clips, s): return clips.skip if s > 0 else 0
 
 
 def chain_mode(cfg, arg=None):
@@ -175,9 +173,26 @@ def _picture_refs(text, n_refs):
     return nums[:2]                                  # the measured cap of two reference images per picture
 
 
-def _convert(src, dst, caps, aspect, skip=0):
-    v = caps["video"]; ow, oh = v["sizes"][aspect]["out"]; trim = f"trim=start_frame={skip},setpts=PTS-STARTPTS," if skip else ""
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"{trim}minterpolate=fps={v['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
+def join_filter(n, frames, fps, skip):
+    """ffmpeg filter that fades n clips of `frames` frames into one, each fade across the `skip` overlap frames (None for one clip)."""
+    if n < 2: return None
+    parts, length = [], frames
+    for k in range(1, n):
+        a = "[0:v]" if k == 1 else f"[x{k - 1}]"; parts.append(f"{a}[{k}:v]xfade=transition=fade:duration={skip / fps}:offset={(length - skip) / fps}[x{k}]"); length += frames - skip
+    return ";".join(parts)
+
+
+def nominal_durs(n, frames, fps, skip): return [frames / fps] + [(frames - skip) / fps] * (n - 1)
+
+
+def _join(clips, dst, frames, fps, skip):
+    g = join_filter(len(clips), frames, fps, skip)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for c in clips for x in ("-i", str(c))], "-filter_complex", g, "-map", f"[x{len(clips) - 1}]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-preset", "fast", str(dst)], check=True)
+
+
+def _convert(src, dst, caps, aspect):
+    v = caps["video"]; ow, oh = v["sizes"][aspect]["out"]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"minterpolate=fps={v['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
 
 
 def _storyboard(job, cfg, caps, p):
@@ -237,15 +252,19 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
             first[t] = d / f"take{t}.png"
         clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect, mode=chain_arg)
     if fv: fv.result()
-    segs = []
+    segs, cdur = [], []; v = caps["video"]                                      # one file per take when its clips overlap (faded together), else one per clip
     for t in range(len(p["takes"])):
-        for s, c in enumerate(clips[t]): o = d / f"seg_t{t}_s{s}.mp4"; _convert(c, o, caps, aspect, skip=skip_for(clips, s)); segs.append(o)
+        cl = clips[t]
+        if clips.skip and len(cl) > 1:
+            j = d / f"join_t{t}.mp4"; _join(cl, j, v["frames"], v["wan_fps"], clips.skip); o = d / f"seg_t{t}.mp4"; _convert(j, o, caps, aspect); segs.append(o); cdur += nominal_durs(len(cl), v["frames"], v["wan_fps"], clips.skip)
+        else:
+            for s, c in enumerate(cl): o = d / f"seg_t{t}_s{s}.mp4"; _convert(c, o, caps, aspect); segs.append(o); cdur.append(_dur(o))
     (d / "list.txt").write_text("".join(f"file '{x.name}'\n" for x in segs)); silent = d / "silent.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(d / "list.txt"), "-c", "copy", str(silent)], check=True)
     cur = silent; pad = caps["padding"]
     if ids:
-        vd = video.vdir(job); cdur = [_dur(x) for x in segs]; adur = [(_dur(vd / f"say{k}.wav") if k in ids else 0.0) for k in range(1, len(segs) + 1)]
-        starts = line_starts(cdur, adur, pad["lead_seconds"], pad["tail_seconds"]); use = [k for k in range(len(segs)) if (k + 1) in ids]
+        vd = video.vdir(job); adur = [(_dur(vd / f"say{k}.wav") if k in ids else 0.0) for k in range(1, len(cdur) + 1)]
+        starts = line_starts(cdur, adur, pad["lead_seconds"], pad["tail_seconds"]); use = [k for k in range(len(cdur)) if (k + 1) in ids]
         tempos = [min(caps["video"]["max_tempo"], max(1.0, adur[k] / max(0.5, cdur[k] - pad["lead_seconds"]))) for k in use]
         with_voice = d / "voiced.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), *[x for k in use for x in ("-i", str(vd / f"say{k + 1}.wav"))], "-filter_complex", audio_graph([starts[k] for k in use], tempos=tempos), "-map", "0:v", "-map", "[a]",
@@ -255,4 +274,4 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
         mc = cfg.get("music") or {}; video.mix_music(cur, Path(track["path"]), out, bool(ids), float(mc.get("level_lufs", -26.0)) if ids else float(mc.get("solo_lufs", -16.0)), bool(mc.get("duck", True))); log(f"  music: {track['id']}")
     else: out.write_bytes(cur.read_bytes())
     video.fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024))
-    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "takes": len(p["takes"]), "clips": len(segs), "narrated": bool(ids), **({"music": track["id"]} if track else {})}); return out
+    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "takes": len(p["takes"]), "clips": len(cdur), "narrated": bool(ids), **({"music": track["id"]} if track else {})}); return out
