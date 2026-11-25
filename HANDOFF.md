@@ -718,6 +718,7 @@ Rule of thumb: cfg above 1 costs a second guidance pass (about 2x per step regar
 - 2026-11-17 (late) ROUTING FIX DEPLOYED (deploy.sh, all checks passed). routecheck.py on the live gateway: 12/12 (was 9/12). Live Telegram video request pending from owner.
 
 ##### OWNER RULE (hard, do not relax): NO PROMPT OVER 500 CHARACTERS MAY EVER REACH THE 3090
+**SUPERSEDED 2026-11-25 (owner): the cap is 1000 characters ("we have tested stability till 1000"; see "Prompt cap 500 -> 1000" below). Never above 1000.**
 Recorded 2026-11-17 at the owner's instruction so no later session repeats it. The owner's position: prompts above 500 characters are what tripped the 3090 box. Treat it as an invariant: ceiling is 500 (image_prompt_chars = hard_prompt_chars = 500 in config.toml), enforced by the director budget, guard.trim_workflow on every string input, the server-side ComfyUI node (prompt_length_guard.py), and tools/check_3090_doors.py in check.sh/deploy.sh. Never raise it, never add a door that skips the guards, never "test" with longer prompts on the live box.
 Root cause (owner's determination, certain): prompts longer than 500 characters trip the 3090 box. Do not re-open this question or argue it from the earlier bench; earlier analysis that found short-prompt resets or suspected PSU/cables is superseded by the owner's ruling. Treat 500 as the hard limit, always.
 
