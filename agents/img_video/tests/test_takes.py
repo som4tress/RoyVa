@@ -225,6 +225,35 @@ class PictureRefs(unittest.TestCase):
         nums, text = takes.picture_refs("x" * 400, 3); self.assertLessEqual(len(text) + len(", no text in image"), 500)
 
 
+class Pace(unittest.TestCase):
+    """Default pace of the takes path (measured 2026-11-25, same picture/prompt, motion = mean frame-to-frame change: 1.0x 4.2, 1.25x 5.8, 1.5x 8.3, 2x 10.9): the newer lightx2v 1022 LoRAs with the high-noise LoRA at 1.25x, and a planner that asks for natural pace."""
+    def test_the_takes_section_sets_the_loras_and_the_high_noise_strength_for_the_takes_path_only(self):
+        c, _ = takes.wan_cfg(CFG, CAPS); t = CFG["takes"]
+        self.assertEqual(c["wan"]["lora_hi"], t["lora_hi"]); self.assertEqual(c["wan"]["lora_lo"], t["lora_lo"]); self.assertEqual(c["wan"]["lora_hi_strength"], 1.25)
+        self.assertIn("1022", t["lora_hi"]); self.assertIn("1022", t["lora_lo"]); self.assertNotIn("1022", CFG["wan"]["lora_hi"]); self.assertNotIn("lora_hi_strength", CFG["wan"])       # the director path keeps v1 at strength 1
+
+    def test_a_config_without_these_keys_leaves_the_director_values_alone(self):
+        bare = copy.deepcopy(CFG); [bare["takes"].pop(k, None) for k in ("lora_hi", "lora_lo", "hi_lora_strength")]
+        c, _ = takes.wan_cfg(bare, CAPS); self.assertEqual(c["wan"]["lora_hi"], CFG["wan"]["lora_hi"]); self.assertNotIn("lora_hi_strength", c["wan"])
+
+    def test_the_high_noise_expert_gets_the_strength_and_the_low_noise_expert_stays_at_one(self):
+        from img_video import wan
+        w = copy.deepcopy(CFG["wan"]); w["lora_hi_strength"] = 1.25
+        self.assertEqual(wan._loaders(w, "hi", 0, 0)["20"]["inputs"]["strength_model"], 1.25); self.assertEqual(wan._loaders(w, "lo", 0, 0)["20"]["inputs"]["strength_model"], 1.0)
+        self.assertEqual(wan._loaders(CFG["wan"], "hi", 0, 0)["20"]["inputs"]["strength_model"], 1.0)                          # director path: unchanged
+
+    def test_svi_graphs_carry_the_strength_too(self):
+        from img_video import wan_svi
+        w = copy.deepcopy(CFG["wan"]); w["lora_hi_strength"] = 1.25; g = wan_svi.hi_graph(w, {"prompt": "p", "image_name": "a.png", "seed": 1}, 832, 480, 81, 1, None)
+        self.assertEqual(g["20"]["inputs"]["strength_model"], 1.25); self.assertEqual(g["21"]["inputs"]["strength_model"], 1.0)               # the SVI LoRA stays at 1
+
+    def test_the_planner_is_told_to_describe_motion_at_natural_speed_and_the_continuation_says_so(self):
+        low = takes.PLAN_ASK.lower()
+        for w in ("natural", "real-time", "never use", "slowly", "gently", "smoothly"): self.assertIn(w, low)
+        self.assertNotIn("smoothly", takes.CONTINUE.lower()); self.assertIn("natural pace", takes.CONTINUE.lower())
+        self.assertNotIn("smoothly from the previous clip", low)
+
+
 class Audio(unittest.TestCase):
     def test_each_line_starts_at_its_clip_and_a_line_never_overlaps_the_next(self):
         starts = takes.line_starts([5.0, 5.0, 5.0], [2.0, 6.5, 1.0], lead=0.4, tail=0.3)

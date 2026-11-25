@@ -44,7 +44,7 @@ def _loaders(w, expert, width, height):
         "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": w["clip"], "type": "wan", "device": "default"}},
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": w["vae"]}},
         "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 0], "text": w["negative"]}},
-        "20": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": lora, "strength_model": 1.0}},
+        "20": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": lora, "strength_model": float(w.get("lora_hi_strength", 1.0)) if expert == "hi" else 1.0}},
         "9": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["20", 0], "shift": w["shift"]}},
     }
 

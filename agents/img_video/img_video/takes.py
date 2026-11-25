@@ -14,12 +14,12 @@ from .jobs import Job, fingerprint
 
 MAX_SEGMENTS = 12          # clips per video (about a minute)
 MAX_TAKES = 3
-CONTINUE = "The same movement continues smoothly."
+CONTINUE = "The same movement continues at the same natural pace."
 
 PLAN_ASK = ("You plan a short video from a request. The video is made of takes: one take is ONE continuous shot in one place (no cuts); use a single take unless the request needs a change of place. "
             "A take is drawn as one picture and then continued clip by clip, each clip about 5 seconds.\n"
             "Return JSON: {{\"takes\": [{{\"picture\": the first frame as one picture description of at most 400 characters, keeping the request's own words about subject, place and light{refs}, \"segments\": number of 5-second clips of this take}}], "
-            "\"motions\": [one entry per clip of the whole video, in order: what moves and what the camera does during these 5 seconds, one or two sentences of at most 250 characters, continuing smoothly from the previous clip of the same take], "
+            "\"motions\": [one entry per clip of the whole video, in order: what moves and what the camera does during these 5 seconds, one or two sentences of at most 250 characters, continuing from the previous clip of the same take], "
             "\"narrated\": true whenever anyone in the video speaks or a voice is expected (a presenter, anchor, host or reporter reads or explains something, banter or conversation, commentary, narration), false for a video with no spoken part, "
             "\"narrators\": [when narrated and the request names the speakers or their gender: {{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}}; otherwise an empty list], "
             "\"lines\": [when narrated, one entry per clip: {{\"speaker\": a narrator id or an empty string, \"emotion\": a word such as calm, excited or dry, \"text\": the words spoken during that clip, at most {budget} characters, plain facts or story, no stage directions}}; otherwise an empty list], "
@@ -29,6 +29,7 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
             "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up. "
             "(3) No acrobatics, spins, jumps, handstands, close-ups, cuts or changes of shot size inside a take. "
+            "(3b) Describe every motion at natural, real-time speed and name the pace (a normal walk, a brisk walk, a run); never use the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion. "
             "(4) Describe the place by its most recognisable specific features (landmarks, typical architecture, signs, typical objects); for a named city, building or world, keep one landmark of it in view in the distance, so that the place can be recognised. "
             "(5) For a named person or character (from a story, a film or history), write into the picture the features that make them recognisable: face accessories, hair, signature clothing, marks.\n"
             "The video is {seconds} seconds long, so {clips} clips.\n")
@@ -112,10 +113,13 @@ def schedule(plan):
 
 
 def wan_cfg(cfg, caps, aspect="16:9"):
-    """(config for wan.animate, (width, height)): the [takes] section's size and steps when it has them, else the director path's."""
+    """(config for wan.animate, (width, height)): the [takes] section's size, steps, speed LoRAs and high-noise LoRA strength when it has them, else the director path's."""
     import copy
     c = copy.deepcopy(cfg); t = cfg.get("takes") or {}
     if t.get("wan_steps"): c["wan"]["steps"] = int(t["wan_steps"])
+    for k in ("lora_hi", "lora_lo"):
+        if t.get(k): c["wan"][k] = t[k]
+    if t.get("hi_lora_strength"): c["wan"]["lora_hi_strength"] = float(t["hi_lora_strength"])
     size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
     return c, size
 
