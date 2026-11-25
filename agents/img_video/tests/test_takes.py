@@ -71,6 +71,10 @@ class Wording(unittest.TestCase):
         low = takes.PLAN_ASK.lower()
         for w in ("same action", "full body", "mid-stride", "new take", "acrobatics", "close-up", "tracking"): self.assertIn(w, low)
 
+    def test_the_place_is_to_be_described_by_recognisable_features_with_a_landmark_in_view(self):
+        low = takes.PLAN_ASK.lower()
+        for w in ("recognisable", "landmark", "in the distance"): self.assertIn(w, low)
+
     def test_the_new_rules_name_no_subject_place_or_genre(self):
         low = takes.PLAN_ASK.lower()
         for w in ("dog", "couple", "hogwarts", "harry", "news", "race", "dance", "stroll", "paris", "car ", "leo"): self.assertNotIn(w, low)
