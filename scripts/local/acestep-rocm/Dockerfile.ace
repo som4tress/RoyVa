@@ -1,0 +1,10 @@
+# Stage 2: ACE-Step 1.5 on top of the stage-1 image (AMD gfx1151 PyTorch). ACE-Step's own install would replace torch with a CUDA build, so torch/torchaudio/torchvision are pinned with a constraints file and the package is installed with --no-deps.
+FROM acestep-rocm-probe
+RUN apt-get update && apt-get install -y --no-install-recommends git ffmpeg libsndfile1 && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --no-deps torchaudio torchvision --index-url https://rocm.nightlies.amd.com/v2/gfx1151/
+RUN pip freeze | grep -E '^(torch|torchaudio|torchvision)==' | tee /tmp/constraints.txt
+RUN git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ace && cd /opt/ace && git log -1 --format='ACE-Step commit %h %cd'
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "transformers>=4.51.0,<4.58.0" "diffusers>=0.37.0" "scipy>=1.10.1" "soundfile>=0.13.1" "loguru>=0.7.3" "einops>=0.8.1" "accelerate>=1.12.0" diskcache "numba>=0.63.1" "vector-quantize-pytorch>=1.27.15" "torchao>=0.16.0,<0.17.0" toml modelscope "peft>=0.18.0" lycoris-lora "lightning>=2.0.0" huggingface_hub safetensors
+RUN pip install --no-cache-dir --no-deps -e /opt/ace && pip freeze | grep -E '^(torch|torchaudio|torchvision)=='
+ENV ACESTEP_CHECKPOINTS_DIR=/work/checkpoints
+WORKDIR /work
