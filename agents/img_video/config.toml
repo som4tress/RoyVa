@@ -137,6 +137,10 @@ wan_width = 832
 wan_height = 480
 wan_steps = 4
 plan_temperature = 0.15                   # the takes planner's temperature. Measured 2026-11-24 on one request, 8 plans each: at 0.4 half the plans did not ask for a wide full-body first picture and only 88% said walking; at 0.15 all did, and the picture texts were more alike (similarity 0.64 vs 0.43)
+subject_size_check = true                 # a subject with a reference photo must be large enough in the first picture to keep its identity, else the picture is redrawn closer (measured: faces 3% of the frame width -> likeness 0.13-0.37, 5-8% -> 0.4-0.6, 10%+ -> 0.7-0.86)
+min_subject_pct_person = 8                # % of the frame width: the largest FACE (the second at least 70% of it). Validated on the couple pictures.
+min_subject_pct_animal = 8                # the HEAD of an animal. NOT validated: calibrate with an image-similarity score
+min_subject_pct_object = 50               # the WHOLE object (a car, a bike). NOT validated
 lora_hi = "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors"   # the takes path's speed LoRAs: the newer lightx2v 1022 pair (the director path keeps the v1 pair in [wan])
 lora_lo = "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors"
 hi_lora_strength = 1.25                   # strength of the HIGH-noise LoRA, the half that decides movement. Measured 2026-11-25 (same picture and prompt, motion = mean frame change): 1.0 -> 4.2, 1.25 -> 5.8, 1.5 -> 8.3, 2.0 -> 10.9, 3.0 -> 8.1 (breaks down). More motion also means the subjects close in on the camera faster: 1.25 keeps a medium shot, 1.5+ drifts to a close-up. SVI alone damps motion by about 40%.

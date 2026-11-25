@@ -27,7 +27,8 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}}.\n"
             "Rules for every take: (1) every clip of a take continues the SAME action: one continuing movement, and for subjects that travel the same way of moving in every clip with a tracking camera at the same distance; "
             "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
-            "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up. "
+            "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up; "
+            "but when a reference photo is attached, frame that subject large enough to keep its identity: a person or animal from the chest or waist up with the face or head large in the frame, an object filling about half the frame width. "
             "(3) No acrobatics, spins, jumps, handstands, close-ups, cuts or changes of shot size inside a take. "
             "(3b) Describe every motion at natural, real-time speed and name the pace (a normal walk, a brisk walk, a run); never use the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion. "
             "(4) Describe the place by its most recognisable specific features (landmarks, typical architecture, signs, typical objects); for a named city, building or world, keep one landmark of it in view in the distance, so that the place can be recognised. "
@@ -210,6 +211,22 @@ def picture_refs(text, n_refs):
     return nums, text + " The subjects look exactly like those in " + " and ".join(f"reference image {k}" for k in nums) + "."
 
 
+def closer_text(failures):
+    """One generic sentence asking for a closer framing of the subjects that were too small in a picture (by kind of reference photo)."""
+    parts = []
+    for f in failures or []:
+        t = {"person": "Framed closer, from the chest up, so the faces are large.", "animal": "Framed closer, so the animal's head is large in the frame."}.get(f["kind"]) or f"The {str(f['name']).removeprefix('the ')} fills most of the frame width."
+        if t not in parts: parts.append(t)
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def fit_prompt(scene, extra, image_text, cap=490):
+    """scene + extra sentences + the no-text clause, never over `cap` characters: only the scene text is shortened (at a word boundary) to make room."""
+    tail = (extra or "") + (", " + image_text if image_text else ""); room = cap - len(tail)
+    if len(scene) > room: scene = scene[:max(0, room)].rsplit(" ", 1)[0].rstrip(" ,;.")
+    return scene + tail
+
+
 def join_filter(n, frames, fps, skip):
     """ffmpeg filter that fades n clips of `frames` frames into one, each fade across the `skip` overlap frames (None for one clip)."""
     if n < 2: return None
@@ -281,16 +298,23 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
         progress.stage("images", "running"); progress.update(pictures_total=len(p["takes"]), pictures_done=0)
         for t, tk in enumerate(p["takes"]):
             nums, ptext = picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
-            prompt = ", ".join(x for x in (ptext, cfg["policy"].get("image_text")) if x)
-            checking = (cfg.get("pipeline") or {}).get("picture_check", True)
+            prompt = fit_prompt(ptext, "", cfg["policy"].get("image_text"))
+            checking = (cfg.get("pipeline") or {}).get("picture_check", True); tcfg = cfg.get("takes") or {}; extra = ""
+            floors = {k: float(tcfg.get(f"min_subject_pct_{k}", d)) for k, d in (("person", 8), ("animal", 8), ("object", 50))}
+            size_subs = [{"kind": r["kind"], "name": r.get("what") or r["kind"]} for r in refs if r["number"] in nums] if tcfg.get("subject_size_check", True) else []
             for attempt in range(1 + int((cfg.get("takes") or {}).get("picture_retries", 2)) if checking else 1):
+                if extra: prompt = fit_prompt(ptext, extra, cfg["policy"].get("image_text"))
                 png, secs = comfy.generate_image(base, cfg["comfy"], prompt, w, h, int(fingerprint([job.id, "take", t, attempt]), 16) % 2**31, **kw); (d / f"take{t}.png").write_bytes(png); log(f"  picture of take {t + 1} in {secs:.1f}s" + (" (redrawn)" if attempt else ""))
                 if not checking: break
                 subs = [{"name": r["what"], "look": r["look"]} for r in refs if r["number"] in nums and r["kind"] in ("animal", "object") and r["what"]]
                 try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": tk["picture"][:160], "pose": tk["picture"], **({"subjects": subs} if subs else {})})
                 except Exception as e: log(f"    check of take {t + 1} skipped ({str(e)[:80]})"); break                 # noqa: BLE001
-                log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:160]))
+                try: small = verify.check_size(cfg["llm"], png, size_subs, floors) if size_subs else []
+                except Exception: small = []                                        # noqa: BLE001
+                problems += [f"{f['name']} is {f['pct']:.0f}% of the frame width, needs {f['floor']:.0f}%" for f in small]; ok = ok and not small
+                log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:200]))
                 if ok: break
+                if small: extra = closer_text(small)
             first[t] = d / f"take{t}.png"; progress.update(pictures_done=t + 1)
         if pictures_only: return [first[t] for t in sorted(first)]                                      # a preview: the planner's pictures, no clips
         progress.stage("images", "done"); progress.stage("clips", "running"); n_clips = sum(t["segments"] for t in p["takes"]); done = [0]; progress.update(shots_total=n_clips, shots_done=0)
