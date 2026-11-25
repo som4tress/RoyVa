@@ -4,7 +4,7 @@ Run ON the box with the ACE-Step venv's python (acestep-service.sh start does it
 A request is refused with 409 when the GPU does not have room (ComfyUI keeps models loaded after a job; ACE-Step peaks at 12-15 GB), never guessing: the agent then uses its local library.
   GET  /health   -> {"ok", "gpu_used_mib", "max_used_mib", "room", "busy"}            (needs the token)
   POST /generate -> JSON {caption, lyrics ("" = instrumental), seconds 10-240, seed?, bpm?}  ->  200 audio/wav | 400 bad request | 401 | 409 {"error": "gpu_busy"|"busy"} | 500
-Environment: ACE_PORT (8199), ACE_MAX_USED_MIB (9000), ACE_TOKEN_FILE, ACE_ROOT (ACE-Step repo), ACE_CHECKPOINTS, ACE_OUT. No artist or song names in prompts (the planner writes moods only)."""
+Environment: ACE_PORT (8199), ACE_HOST (0.0.0.0), ACE_MAX_USED_MIB (9000; 0 = no GPU check, for this machine's AMD GPU), ACE_KEEP_LOADED (1 = keep the models loaded between songs), ACE_TOKEN_FILE, ACE_ROOT (ACE-Step repo), ACE_CHECKPOINTS, ACE_OUT. No artist or song names in prompts (the planner writes moods only)."""
 import gc
 import hmac
 import json
@@ -16,7 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(os.environ.get("ACE_PORT", "8199"))
+PORT = int(os.environ.get("ACE_PORT", "8199")); HOST = os.environ.get("ACE_HOST", "0.0.0.0")
 MAX_USED_MIB = int(os.environ.get("ACE_MAX_USED_MIB", "9000"))
 LOCK = threading.Lock()
 
@@ -40,6 +40,11 @@ def validate(req):
 def has_room(used_mib, max_used_mib): return isinstance(used_mib, int) and used_mib <= max_used_mib       # unknown usage means no: never guess on a shared GPU
 
 
+def room_ok(used_mib, max_used_mib):
+    """The gate used by the handlers: a limit of 0 switches the check off (this machine's own AMD GPU: no nvidia-smi, 96 GB shared); otherwise has_room."""
+    return True if max_used_mib == 0 else has_room(used_mib, max_used_mib)
+
+
 def token_ok(expected, given): return bool(expected) and isinstance(given, str) and hmac.compare_digest(expected, given)
 
 
@@ -50,25 +55,32 @@ def gpu_used_mib():
     except (OSError, ValueError, IndexError, subprocess.SubprocessError): return None
 
 
+_MODELS = {}                                                                         # ACE_KEEP_LOADED=1: the loaded handlers stay here between songs (saves about 23 s a song on this machine)
+
+
 def generate_audio(p, root, ck, out_dir):
-    """The working code of acestep-remote.sh (song / library): turbo DiT + the 1.7B LM, thinking off. Returns the path of the wav. Frees the models afterwards."""
+    """The working code of acestep-remote.sh (song / library): turbo DiT + the 1.7B LM, thinking off. Returns the path of the wav. Frees the models afterwards unless ACE_KEEP_LOADED=1."""
     import torch                                                                    # imported here: validating a request never needs a GPU library
     from acestep.handler import AceStepHandler
     from acestep.llm_inference import LLMHandler
     from acestep.inference import GenerationParams, GenerationConfig, generate_music
-    dit = llm = None
+    keep = os.environ.get("ACE_KEEP_LOADED") == "1"; dit = llm = None
     try:
-        dit = AceStepHandler(); dit.initialize_service(project_root=root, config_path="acestep-v15-turbo", device="cuda")
-        llm = LLMHandler(); llm.initialize(checkpoint_dir=ck, lm_model_path="acestep-5Hz-lm-1.7B", backend="pt", device="cuda")
+        if keep and "m" in _MODELS: dit, llm = _MODELS["m"]
+        else:
+            dit = AceStepHandler(); dit.initialize_service(project_root=root, config_path="acestep-v15-turbo", device="cuda")
+            llm = LLMHandler(); llm.initialize(checkpoint_dir=ck, lm_model_path="acestep-5Hz-lm-1.7B", backend="pt", device="cuda")
+            if keep: _MODELS["m"] = (dit, llm)
         kw = {"caption": p["caption"], "lyrics": p["lyrics"] or "[Instrumental]", "instrumental": p["instrumental"], "duration": p["seconds"], "seed": p["seed"] if p["seed"] is not None else 7, "thinking": False}
         if p["bpm"]: kw["bpm"] = p["bpm"]
         r = generate_music(dit, llm, GenerationParams(**kw), GenerationConfig(batch_size=1, audio_format="wav", use_random_seed=False), save_dir=out_dir)
         if not (r.success and r.audios): raise RuntimeError("ACE-Step returned no audio")
         return r.audios[0]["path"]
     finally:
-        del dit, llm; gc.collect()
-        try: torch.cuda.empty_cache()
-        except Exception: pass                                                      # noqa: BLE001  (freeing is best effort)
+        if not keep:
+            del dit, llm; gc.collect()
+            try: torch.cuda.empty_cache()
+            except Exception: pass                                                  # noqa: BLE001  (freeing is best effort)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -88,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/health": return self._send(404, {"error": "not found"})
         if not self._auth(): return
-        used = gpu_used_mib(); self._send(200, {"ok": True, "gpu_used_mib": used, "max_used_mib": MAX_USED_MIB, "room": has_room(used, MAX_USED_MIB), "busy": LOCK.locked()})
+        used = gpu_used_mib(); self._send(200, {"ok": True, "gpu_used_mib": used, "max_used_mib": MAX_USED_MIB, "room": room_ok(used, MAX_USED_MIB), "busy": LOCK.locked()})
 
     def do_POST(self):
         if self.path != "/generate": return self._send(404, {"error": "not found"})
@@ -98,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
         if not LOCK.acquire(blocking=False): return self._send(409, {"error": "busy"})
         try:
             used = gpu_used_mib()
-            if not has_room(used, MAX_USED_MIB): return self._send(409, {"error": "gpu_busy", "gpu_used_mib": used, "max_used_mib": MAX_USED_MIB})
+            if not room_ok(used, MAX_USED_MIB): return self._send(409, {"error": "gpu_busy", "gpu_used_mib": used, "max_used_mib": MAX_USED_MIB})
             t0 = time.time(); self.log_message("song: %ds %s", p["seconds"], "instrumental" if p["instrumental"] else "with vocals")
             with tempfile.TemporaryDirectory(dir=os.environ.get("ACE_OUT")) as d:
                 path = generate_audio(p, os.environ["ACE_ROOT"], os.environ["ACE_CHECKPOINTS"], d)
@@ -110,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler); print(f"acestep-service on :{PORT}, max GPU use {MAX_USED_MIB} MiB", flush=True)
+    srv = ThreadingHTTPServer((HOST, PORT), Handler); print(f"acestep-service on :{PORT}, max GPU use {MAX_USED_MIB} MiB", flush=True)
     try: srv.serve_forever()
     except KeyboardInterrupt: pass
 

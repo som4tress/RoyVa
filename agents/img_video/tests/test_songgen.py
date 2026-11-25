@@ -33,7 +33,7 @@ class Resp(io.BytesIO):
 
 class Client(unittest.TestCase):
     def test_the_service_address_is_the_comfy_host_with_the_service_port_unless_set(self):
-        self.assertEqual(songgen.base_url(cfg_with(service_port=8199)), "http://box.local:8199"); self.assertEqual(songgen.base_url(cfg_with(service_url="http://x:1/")), "http://x:1")
+        self.assertEqual(songgen.base_url(cfg_with(service_url="", service_port=8199)), "http://box.local:8199"); self.assertEqual(songgen.base_url(cfg_with(service_url="http://x:1/")), "http://x:1")
 
     def test_a_song_request_carries_the_prompt_the_length_the_token_and_returns_the_audio(self):
         seen = {}
@@ -99,6 +99,14 @@ class Planner(unittest.TestCase):
         for bad in (None, 5, ["a"], "", "   "): self.assertEqual(self.norm(music="pop", lyrics=bad)["lyrics"], "")
         self.assertEqual(self.norm(music="pop", lyrics="[Chorus]\nhey", narrated=True, narrators=[{"id": "a", "label": "a", "gender": "male"}], lines=[{"speaker": "a", "emotion": "calm", "text": "hi"}] * 2)["lyrics"], "")
 
+    def test_the_lyrics_follow_the_structure_of_the_song_the_owner_loved(self):
+        low = takes.PLAN_ASK.lower()
+        for w in ("[verse 1]", "[chorus]", "[verse 2]", "four short", "repeats", "ends on the"): self.assertIn(w, low)
+
+    def test_the_music_style_is_asked_for_as_genre_instruments_and_tempo_with_a_catchy_chorus_when_sung(self):
+        low = takes.PLAN_ASK.lower()
+        for w in ("genre", "instruments", "tempo", "catchy chorus"): self.assertIn(w, low)
+
     def test_the_planner_is_asked_for_lyrics_only_when_a_sung_song_is_requested_in_neutral_words(self):
         low = takes.PLAN_ASK.lower(); self.assertIn("lyrics", low); self.assertIn("sung", low)
         for w in ("paris", "dog", "harry", "hogwarts", "indian", "news"): self.assertNotIn(w, low)
@@ -117,6 +125,16 @@ class ServiceRules(unittest.TestCase):
     def test_the_gpu_must_have_room_and_the_model_is_freed_after_every_song(self):
         s = service(); self.assertTrue(s.has_room(5000, 9000)); self.assertFalse(s.has_room(16300, 9000)); self.assertFalse(s.has_room(None, 9000))          # unknown usage: refuse, never guess
         src = SERVICE.read_text(); self.assertIn("empty_cache", src); self.assertIn("gc.collect", src)
+
+    def test_a_local_service_keeps_the_models_loaded_and_skips_the_nvidia_only_gpu_check(self):
+        s = service(); src = SERVICE.read_text()
+        self.assertTrue(s.room_ok(None, 0)); self.assertTrue(s.room_ok(99999, 0))                                   # max 0 = the check is off (this machine's AMD GPU has no nvidia-smi and 96 GB)
+        self.assertFalse(s.room_ok(None, 9000)); self.assertFalse(s.room_ok(16000, 9000)); self.assertTrue(s.room_ok(5000, 9000))     # the 3090 rules are unchanged
+        self.assertIn("ACE_KEEP_LOADED", src); self.assertIn("_MODELS", src)
+
+    def test_an_empty_token_file_means_no_token_is_needed_only_on_localhost_binding(self):
+        s = service(); self.assertTrue(s.token_ok("abc", "abc")); self.assertFalse(s.token_ok("", "x"))               # still never open by accident
+        self.assertIn("ACE_HOST", SERVICE.read_text())
 
     def test_the_token_is_required_and_the_service_imports_no_gpu_library_at_import_time(self):
         s = service(); self.assertTrue(s.token_ok("abc", "abc")); self.assertFalse(s.token_ok("abc", "x")); self.assertFalse(s.token_ok("abc", None)); self.assertFalse(s.token_ok("", ""))

@@ -125,7 +125,8 @@ dir = "~/RoyVa/runtime/music"        # the local library (manifest.json + tracks
 level_lufs = -26.0                   # the track's loudness under narration (the voice is at -16 LUFS): about 10 dB under it
 solo_lufs = -16.0                    # the track's loudness in a video without narration
 generate = true                      # make a song for each video with the ACE-Step service on the box (scripts/remote/acestep-service.sh); the library above is only the fallback when the service is off, busy or unreachable
-service_port = 8199                  # the service's port on the box (the host is the ComfyUI host); [music] service_token goes in config.local.toml
+service_url = "http://127.0.0.1:8199"   # the song service: a container on THIS machine's AMD GPU (scripts/local/acestep-rocm/acestep-local.sh); [music] service_token goes in config.local.toml (the script writes it)
+service_port = 8199                  # only used when service_url is empty (then the host is the ComfyUI host)
 service_timeout = 300                # seconds to wait for a song (model load about 50 s + about 15 s of generation)
 duck = true                          # lower the track while someone speaks (sidechain compression)
 
