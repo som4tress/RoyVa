@@ -21,13 +21,13 @@ class ServerGuardTests(unittest.TestCase):
     def test_the_handler_modifies_the_graph_records_it_and_never_raises(self):
         with tempfile.TemporaryDirectory() as d:
             g.LOG = os.path.join(d, "prompt_guard.jsonl"); data = {"prompt": self.graph(), "client_id": "x"}
-            out = g.on_prompt(data); self.assertIs(out, data); self.assertLessEqual(len(out["prompt"]["1"]["inputs"]["text"]), 500)
+            out = g.on_prompt(data); self.assertIs(out, data); self.assertLessEqual(len(out["prompt"]["1"]["inputs"]["text"]), g.MAX_CHARS)
             self.assertEqual(len(open(g.LOG).read().splitlines()), 2)
             for weird in (None, {}, {"prompt": None}, {"prompt": {"1": "not a node", "2": {"inputs": None}}}):
                 self.assertEqual(g.on_prompt(weird), weird)                       # a malformed submission is passed on untouched, never an exception
-            g.LOG = "/nonexistent-dir/x.jsonl"; self.assertLessEqual(len(g.on_prompt({"prompt": self.graph()})["prompt"]["1"]["inputs"]["text"]), 500)       # a log failure does not stop the cut
+            g.LOG = "/nonexistent-dir/x.jsonl"; self.assertLessEqual(len(g.on_prompt({"prompt": self.graph()})["prompt"]["1"]["inputs"]["text"]), g.MAX_CHARS)       # a log failure does not stop the cut
 
-    def test_the_default_ceiling_is_500(self): self.assertEqual(g.MAX_CHARS, 500)
+    def test_the_default_ceiling_is_1000_the_owner_confirmed_cap(self): self.assertEqual(g.MAX_CHARS, 1000)       # a plain ComfyUI restart must not bring back 500 (2026-11-25)
 
 
 if __name__ == "__main__":
