@@ -189,6 +189,23 @@ class Join(unittest.TestCase):
     def test_a_single_clip_needs_no_join(self): self.assertIsNone(takes.join_filter(1, 81, 16, 5))
 
 
+class PictureRefs(unittest.TestCase):
+    """The user's photos must reach the picture even when the planner does not name them (all couple videos so far were drawn without the owner's photos)."""
+    def test_photos_the_planner_names_are_used_as_named_and_the_text_is_unchanged(self):
+        nums, text = takes.picture_refs("Leo from reference image 2 walks", 3); self.assertEqual((nums, text), ([2], "Leo from reference image 2 walks"))
+
+    def test_when_the_planner_names_none_the_first_two_photos_are_attached_and_the_picture_says_so(self):
+        nums, text = takes.picture_refs("A couple strolling", 3)
+        self.assertEqual(nums, [1, 2]); self.assertTrue(text.startswith("A couple strolling")); self.assertIn("reference image 1 and reference image 2", text)
+
+    def test_one_photo_and_no_photo(self):
+        nums, text = takes.picture_refs("A teacher", 1); self.assertEqual(nums, [1]); self.assertIn("reference image 1.", text); self.assertNotIn("and reference", text)
+        self.assertEqual(takes.picture_refs("A teacher", 0), ([], "A teacher"))
+
+    def test_the_added_sentence_keeps_a_full_length_picture_text_inside_the_500_character_cap(self):
+        nums, text = takes.picture_refs("x" * 400, 3); self.assertLessEqual(len(text) + len(", no text in image"), 500)
+
+
 class Audio(unittest.TestCase):
     def test_each_line_starts_at_its_clip_and_a_line_never_overlaps_the_next(self):
         starts = takes.line_starts([5.0, 5.0, 5.0], [2.0, 6.5, 1.0], lead=0.4, tail=0.3)
@@ -215,6 +232,11 @@ class Cli(unittest.TestCase):
         from img_video import cli
         p = cli.build_parser() if hasattr(cli, "build_parser") else None
         src = open(cli.__file__).read(); self.assertIn('"take"', src); self.assertIn("--reference", src); self.assertIn("cmd_run", src)
+
+    def test_the_take_command_can_stop_after_the_first_pictures(self):
+        from img_video import cli
+        src = open(cli.__file__).read(); self.assertIn("--pictures-only", src); self.assertIn("pictures_only=a.pictures_only", src)
+        import inspect; self.assertIn("pictures_only", inspect.signature(takes.run).parameters)
 
     def test_the_take_command_takes_a_chain_option_with_three_values(self):
         from img_video import cli

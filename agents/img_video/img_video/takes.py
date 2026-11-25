@@ -179,6 +179,14 @@ def _picture_refs(text, n_refs):
     return nums[:2]                                  # the measured cap of two reference images per picture
 
 
+def picture_refs(text, n_refs):
+    """(photo numbers, picture text): the photos the planner named; when it named none, the first two photos are attached anyway and the text says the subjects look like them."""
+    nums = _picture_refs(text, n_refs)
+    if nums or not n_refs: return nums, text
+    nums = list(range(1, min(n_refs, 2) + 1))
+    return nums, text + " The subjects look exactly like those in " + " and ".join(f"reference image {k}" for k in nums) + "."
+
+
 def join_filter(n, frames, fps, skip):
     """ffmpeg filter that fades n clips of `frames` frames into one, each fade across the `skip` overlap frames (None for one clip)."""
     if n < 2: return None
@@ -214,7 +222,7 @@ def _storyboard(job, cfg, caps, p):
     video.vdir(job); job.write("video/storyboard.json", {"narrated": True, "shots": shots}); return [s["i"] for s in shots]
 
 
-def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
+def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=False):
     """The whole path for one job: refs -> plan -> (voice on the CPU) || (pictures, chained clips on the 3090) -> assemble with narration and music. Returns the video's path."""
     from . import pipeline
     req = job.state["request"]; query = req["query"]; log = job.log; d = job.dir / "takes"; d.mkdir(exist_ok=True)
@@ -245,8 +253,8 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
                 except comfy.ComfyError as e: log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
             names = {k: comfy.upload(base, q.read_bytes(), f"tk_ref_{job.id[:20]}_{k}{q.suffix}") for k, q in enumerate(photos, 1)}
         for t, tk in enumerate(p["takes"]):
-            nums = _picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
-            prompt = ", ".join(x for x in (tk["picture"], cfg["policy"].get("image_text")) if x)
+            nums, ptext = picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
+            prompt = ", ".join(x for x in (ptext, cfg["policy"].get("image_text")) if x)
             for attempt in range(2 if nums else 1):
                 png, secs = comfy.generate_image(base, cfg["comfy"], prompt, w, h, int(fingerprint([job.id, "take", t, attempt]), 16) % 2**31, **kw); (d / f"take{t}.png").write_bytes(png); log(f"  picture of take {t + 1} in {secs:.1f}s" + (" (redrawn)" if attempt else ""))
                 if not nums or not (cfg.get("pipeline") or {}).get("picture_check", True): break
@@ -256,6 +264,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
                 log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:160]))
                 if ok: break
             first[t] = d / f"take{t}.png"
+        if pictures_only: return [first[t] for t in sorted(first)]                                      # a preview: the planner's pictures, no clips
         clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect, mode=chain_arg)
     if fv: fv.result()
     segs, cdur = [], []; v = caps["video"]                                      # one file per take when its clips overlap (faded together), else one per clip
