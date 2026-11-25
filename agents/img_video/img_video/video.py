@@ -74,10 +74,12 @@ def storyboard(job, cfg, caps):
         ex, cf = voices.emotion_params(cfg.get("emotions"), s.get("emotion"), cfg["voice"]["exaggeration"], cfg["voice"]["cfg_weight"])
         return {"speaker": s.get("speaker"), "voice_ref": refs[gender.get(s.get("speaker"), nars[0]["gender"])], "exaggeration": ex, "cfg_weight": cf}
     track = None
-    if dr.get("music"):                                                 # background music: one track of the local library by mood (the writer picks), mixed under the voices at the end
-        track = music.choose(cfg, dr["music"]); mc = cfg.get("music") or {}
-        if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", ""), "source": track.get("source", ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
-        else: job.log("  music: no track of the library fits the mood; the video has no music")
+    if dr.get("music"):                                                 # background music: a song generated for this video ([music] generate, the local ACE-Step service), else a library track by mood; mixed under the voices at the end
+        mc = cfg.get("music") or {}; n = len(dr.get("shots") or [])
+        secs = n * clip_seconds(caps) * (caps["video"]["max_slow"] if narrated else 1.0)              # the longest the video can be (a narrated clip may be slowed); a shorter video cuts the song
+        track = music.make(cfg, dr["music"]["mood"], dr["music"].get("lyrics", ""), secs, vdir(job), job.log, fallback=lambda mood: music.choose(cfg, {"mood": mood}))
+        if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", dr["music"]["mood"]), "source": track.get("source", "generated" if track.get("generated") else ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
+        else: job.log("  music: no song and no track of the library fits the mood; the video has no music")
     job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars]), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
         **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
         "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s)} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})

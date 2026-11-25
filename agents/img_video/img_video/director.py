@@ -250,7 +250,8 @@ def _norm_cast(an, n, subjects=None):
     an["kind"] = an.get("kind") if an.get("kind") in ("explainer", "story", "mood") else "explainer"
     an["narration_voice"] = an["narration_voice"].strip() if _s(an, "narration_voice") else "a neutral narrator"
     m = an.get("music"); mood = " ".join(str(m.get("mood")).split()) if isinstance(m, dict) and isinstance(m.get("mood"), str) else ""
-    an["music"] = {"mood": mood} if mood else None                                               # the mood of the background music when the request asked for one
+    lyr = re.sub(r"[ \t]+", " ", m["lyrics"]).strip()[:1200] if mood and isinstance(m.get("lyrics"), str) else ""
+    an["music"] = ({"mood": mood, **({"lyrics": lyr} if lyr else {})}) if mood else None                 # the style of the background music when the request asked for one, and the words of a sung song
     an["set"] = " ".join(an["set"].split())[:300] if isinstance(an.get("set"), str) else ""                                  # the one unchanging place the whole piece happens in; "" when it moves between places
     an["narrators"] = voices.norm_narrators(an.get("narrators"))                                  # [] unless the request asked for several people to speak the voice-over
     return an
@@ -594,7 +595,8 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
              "\"scene\": {\"subject\": who or what is shown and what it is doing; say where the key things sit and which way people face only when that matters to the idea, \"setting\": where, with the framing or camera angle, \"colors\": the colors of the key objects and the light}, "
              "\"caption\" (one line in the requested tone, under 160 characters, no hashtags)")
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
-MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a score or a soundtrack: {\"mood\": the mood and style of the music in a few words, for example \"upbeat and punchy\"}; "
+MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a song, a score or a soundtrack: {\"mood\": the style of the music as genre, instruments and tempo in about 15 words (for a sung song add: catchy chorus, warm vocals), "
+                "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}; "
                 "for every other request null)")
 SET_FOCUS = (", \"set\" (does the request put its speakers or subject in ONE unchanging place seen from a camera that does not travel, such as a studio, room, desk, classroom or stage, with nothing saying they go anywhere else? Places that are only talked about or shown on a screen do not count: what counts is where the people and the camera are. "
              "If yes: a description of the empty place itself, its walls, furniture, equipment and light, in at most 40 words and without any person in it. If the piece moves between places, follows travel or shows different locations: an empty string)")
@@ -735,8 +737,10 @@ def _direct(job, cfg, caps, feed):
     focus_check(job, cfg, p, req, an, n)
     want = None
     if req.get("video"):                                                                       # background music: the request's own words (--music) win over the writer's reading; videos only
-        rm = req.get("music"); want = {"mood": " ".join(str(rm.get("mood")).split())} if isinstance(rm, dict) and rm.get("mood") else an.get("music")
-        if want: music.require(cfg); job.log(f"  music wanted: {want['mood']}")
+        rm = req.get("music"); want = {"mood": " ".join(str(rm.get("mood")).split()), **({"lyrics": an["music"]["lyrics"]} if (an.get("music") or {}).get("lyrics") else {})} if isinstance(rm, dict) and rm.get("mood") else an.get("music")
+        if want:
+            if not (cfg.get("music") or {}).get("generate", True): music.require(cfg)              # the library is only needed when songs are not generated (it stays the fallback when the song service fails)
+            job.log(f"  music wanted: {want['mood']}" + (" (sung)" if want.get("lyrics") else ""))
     if not (req.get("video") and p.get("narrated", True)): an["narrators"] = []              # several narrators only mean something for a narrated video
     if an["narrators"]: voices.require_refs(cfg, an["narrators"]); job.log("  narrators: " + ", ".join(f"{x['label']} ({x['gender']})" for x in an["narrators"]))
     job.log(f"  analyzed: {an['kind']}, {len(an['rules'])} rules, {len(an['open_details'])} open details, " + (f"cast: {', '.join(c['name'] + ' (' + c['origin'] + ')' for c in an['characters'])}" if an["characters"] else "no characters"))

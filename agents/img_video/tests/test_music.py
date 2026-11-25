@@ -26,7 +26,7 @@ def make_lib(d, entries=LIB, missing=()):
 
 
 def cfg_with_lib(root):
-    c = copy.deepcopy(CFG); c["music"] = {"dir": str(root), "level_lufs": -26.0, "solo_lufs": -16.0, "duck": True}; return c
+    c = copy.deepcopy(CFG); c["music"] = {"dir": str(root), "level_lufs": -26.0, "solo_lufs": -16.0, "duck": True, "generate": False}; return c
 
 
 class Library(unittest.TestCase):
@@ -82,7 +82,7 @@ class DirectorField(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             req = {"query": "q", "count": 1, "aspect": "16:9", "video": video_on, **({"music": request_music} if request_music else {})}
             job = Job.create(d, req); job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "mysterious", "narrated": narrated}); job.write("research.json", [])      # the tone of the baseline pins
-            c = copy.deepcopy(CFG); c["music"] = {"dir": str(make_lib(d)), "level_lufs": -26.0, "solo_lufs": -16.0, "duck": True}
+            c = copy.deepcopy(CFG); c["music"] = {"dir": str(make_lib(d)), "level_lufs": -26.0, "solo_lufs": -16.0, "duck": True, "generate": False}
             director.direct(job, c, CAPS); return job.read("direction.json"), [u for s, u in seen if "before anything is drawn. First" in s][0]
 
     def test_the_analyze_prompt_only_gained_the_music_clause_and_only_for_videos(self):
@@ -99,6 +99,11 @@ class DirectorField(unittest.TestCase):
         dr, _ = self.run_direct(music_answer={"mood": "romantic"}, request_music={"mood": "rock"}); self.assertEqual(dr["music"], {"mood": "rock"})
         dr, _ = self.run_direct(video_on=False, music_answer={"mood": "x"}); self.assertNotIn("music", dr)
 
+    def test_the_words_of_a_sung_song_are_kept_and_survive_the_requests_own_mood(self):
+        dr, _ = self.run_direct(music_answer={"mood": "upbeat pop, piano, 120 bpm", "lyrics": "[Chorus]\nLeo   runs"}); self.assertEqual(dr["music"], {"mood": "upbeat pop, piano, 120 bpm", "lyrics": "[Chorus]\nLeo runs"})
+        dr, _ = self.run_direct(music_answer={"mood": "pop", "lyrics": "la"}, request_music={"mood": "rock"}); self.assertEqual(dr["music"], {"mood": "rock", "lyrics": "la"})
+        dr, _ = self.run_direct(music_answer={"mood": "pop", "lyrics": ""}); self.assertEqual(dr["music"], {"mood": "pop"})
+
     def test_a_missing_library_stops_the_job_before_anything_is_drawn(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", make_fake(ONE, [["harry"], ["harry"]])):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True, "music": {"mood": "rock"}}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
@@ -114,6 +119,22 @@ class Storyboard(unittest.TestCase):
             cfg = cfg_with_lib(make_lib(d)) if lib else CFG
             with mock.patch.object(llm, "ask_json", lambda c, s, u, **k: {"id": "upbeat_news"}): video.storyboard(job, cfg, CAPS)
             return job.read("video/storyboard.json")
+
+    def test_a_song_is_generated_for_the_video_with_its_lyrics_and_a_failed_service_falls_back_to_the_library(self):
+        from img_video import songgen
+        asked = []
+        def gen(cfg, caption, lyrics, seconds, dst, log=None, seed=None): asked.append((caption, lyrics, seconds)); Path(dst).write_bytes(b"RIFF"); return Path(dst)
+        def build(fake):
+            with tempfile.TemporaryDirectory() as d:
+                job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"narrated": False}); job.write("result.json", {"title": "T", "images": [{"path": "a.png", "topic": "t1"}, {"path": "b.png", "topic": "t2"}]})
+                job.write("direction.json", {"shots": [{"motion": "m1"}, {"motion": "m2"}], "music": {"mood": "pop", "lyrics": "[Chorus] Leo"}})
+                cfg = cfg_with_lib(make_lib(d)); cfg["music"]["generate"] = True
+                with mock.patch.object(songgen, "generate", fake), mock.patch.object(llm, "ask_json", lambda c, s, u, **k: {"id": "upbeat_news"}): video.storyboard(job, cfg, CAPS)
+                return job.read("video/storyboard.json")
+        sb = build(gen); self.assertEqual((sb["music"]["id"], sb["music"]["source"]), ("generated", "generated")); self.assertEqual(asked[0][:2], ("pop, with vocals", "[Chorus] Leo"))
+        self.assertGreaterEqual(asked[0][2], 2 * video.clip_seconds(CAPS))
+        def down(*a, **k): raise songgen.SongError("not reachable")
+        self.assertEqual(build(down)["music"]["id"], "upbeat_news")
 
     def test_a_chosen_track_is_in_the_storyboard_and_without_music_the_storyboard_is_the_old_one(self):
         sb = self.build({"music": {"mood": "upbeat news"}}); self.assertEqual((sb["music"]["id"], sb["music"]["level_lufs"], sb["music"]["duck"]), ("upbeat_news", -16.0, True)); self.assertTrue(Path(sb["music"]["path"]).name == "upbeat_news.wav")      # no narration: the track is the only sound
