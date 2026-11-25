@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from . import compose, llm
+from . import compose, llm, songgen
 
 
 def library_dir(cfg):
@@ -42,3 +42,17 @@ def choose(cfg, want):
     w = compose.words(mood); score = {i: len(w & compose.words(e.get("mood", "") + " " + i.replace("_", " "))) for i, e in ids.items()}
     best = max(score, key=score.get) if score else None
     return ids[best] if best and score[best] > 0 else None
+
+
+def make(cfg, mood, lyrics, seconds, d, log, fallback=None):
+    """The track for a video: a song generated for it by the ACE-Step service (instrumental in the planner's mood, or sung when lyrics are given), else `fallback(mood)` (the local library) with the reason logged.
+    None when no music is wanted. {"id", "path", "generated"}."""
+    if not mood: return None
+    m = cfg.get("music") or {}
+    if m.get("generate", True):
+        caption = mood.strip() + (", instrumental, no vocals" if not lyrics else ", with vocals")
+        try:
+            dst = songgen.generate(cfg, caption, lyrics or "", float(seconds) + 3, Path(d) / "song.wav", log=log); log(f"  music: generated for this video ({caption[:60]})")
+            return {"id": "generated", "path": str(dst), "generated": True}
+        except songgen.SongError as e: log(f"  music: could not generate ({e}); using the library")
+    return fallback(mood) if fallback else None

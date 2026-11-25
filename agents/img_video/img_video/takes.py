@@ -23,7 +23,8 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "\"narrated\": true whenever anyone in the video speaks or a voice is expected (a presenter, anchor, host or reporter reads or explains something, banter or conversation, commentary, narration), false for a video with no spoken part, "
             "\"narrators\": [when narrated and the request names the speakers or their gender: {{\"id\": a short lowercase handle, \"label\": who they are in a few words, \"gender\": \"male\" or \"female\"}}; otherwise an empty list], "
             "\"lines\": [when narrated, one entry per clip: {{\"speaker\": a narrator id or an empty string, \"emotion\": a word such as calm, excited or dry, \"text\": the words spoken during that clip, at most {budget} characters, plain facts or story, no stage directions}}; otherwise an empty list], "
-            "\"music\": the mood of background music in a few words, or null when the request wants none}}.\n"
+            "\"music\": the mood of background music in a few words, or null when the request wants none, "
+            "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1] and [Chorus] blocks; otherwise an empty string}}.\n"
             "Rules for every take: (1) every clip of a take continues the SAME action: one continuing movement, and for subjects that travel the same way of moving in every clip with a tracking camera at the same distance; "
             "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
             "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up. "
@@ -84,7 +85,8 @@ def normalize(raw, seconds, caps, has_refs, fallback=None):
     ms = [" ".join(m.split()) for m in (raw.get("motions") if isinstance(raw.get("motions"), list) else []) if isinstance(m, str) and m.strip()][:total]
     ms += [CONTINUE] * (total - len(ms))
     nars = voices.norm_narrators(raw.get("narrators")) if raw.get("narrated") else []
-    narrated = bool(raw.get("narrated")); out = {"takes": ts, "motions": ms, "narrated": narrated, "narrators": nars, "lines": [], "music": raw.get("music").strip() if isinstance(raw.get("music"), str) and raw["music"].strip() else None}
+    narrated = bool(raw.get("narrated")); out = {"takes": ts, "motions": ms, "narrated": narrated, "narrators": nars, "lines": [], "music": raw.get("music").strip() if isinstance(raw.get("music"), str) and raw["music"].strip() else None,
+           "lyrics": (re.sub(r"[ \t]+", " ", raw["lyrics"]).strip()[:1200] if isinstance(raw.get("lyrics"), str) and not narrated and raw.get("music") else "")}
     if narrated:
         cap = budget(caps, [n["gender"] for n in nars]); got = raw.get("lines") if isinstance(raw.get("lines"), list) else []
         for k in range(total):
@@ -258,9 +260,10 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
     base = cfg["comfy"]["url"]; w, h = pipeline.picture_size(cfg, caps, {"aspect": aspect, "video": True}); pool = ThreadPoolExecutor(1)
     fv = pool.submit(video.voice, job, cfg, caps) if ids else None
     if ids: progress.stage("voice", "running")
-    first = {}
+    first = {}; track = None
     with guard.gpu_lock(log=log):
         comfy.preflight(base, cfg["comfy"]); comfy.wait_until_free(base, log=log)
+        if not pictures_only: track = music.make(cfg, p["music"], p.get("lyrics", ""), seconds, d, log, fallback=lambda mood: pick_music(cfg, mood))          # first: ACE-Step needs 12-15 GB, so before ComfyUI loads anything for this job
         names = {}
         if refs:
             photos = job.reference_paths()
@@ -308,7 +311,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
         with_voice = d / "voiced.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), *[x for k in use for x in ("-i", str(vd / f"say{k + 1}.wav"))], "-filter_complex", audio_graph([starts[k] for k in use], tempos=tempos), "-map", "0:v", "-map", "[a]",
                         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", f"{_dur(silent):.3f}", str(with_voice)], check=True); cur = with_voice
-    track = pick_music(cfg, p["music"]); out = job.dir / "video.mp4"
+    out = job.dir / "video.mp4"
     if track:
         mc = cfg.get("music") or {}; video.mix_music(cur, Path(track["path"]), out, bool(ids), float(mc.get("level_lufs", -26.0)) if ids else float(mc.get("solo_lufs", -16.0)), bool(mc.get("duck", True))); log(f"  music: {track['id']}")
     else: out.write_bytes(cur.read_bytes())
