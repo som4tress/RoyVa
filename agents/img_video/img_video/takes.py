@@ -103,6 +103,14 @@ def last_frame(src, dst):
 CHAIN_MODES = ("auto", "svi", "frame")
 
 
+class Clips(dict):
+    """{take: [clip paths]} plus `skip`: frames to drop from every clip after a take's first (the SVI overlap; 0 for last-frame chaining)."""
+    skip = 0
+
+
+def skip_for(clips, s): return clips.skip if s > 0 else 0
+
+
 def chain_mode(cfg, arg=None):
     """The chaining mode: the argument, else [takes] chain, else "auto" (SVI when the box has it, else last-frame chaining)."""
     m = arg or (cfg.get("takes") or {}).get("chain") or "auto"
@@ -123,8 +131,8 @@ def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None):
         by = {t: [] for t in range(len(plan["takes"]))}
         for rnd in schedule(plan):
             for c in rnd: by[c["take"]].append(c["motion"])
-        return {t: wan_svi.chain(c2, caps, first[t], ms, d, size, log, tag=f"{tag}t{t}", seed=1000 + 100 * t, prefix=f"clip_t{t}_s") for t, ms in by.items()}
-    start = {t: Path(p) for t, p in first.items()}; clips = {t: [] for t in range(len(plan["takes"]))}
+        out = Clips({t: wan_svi.chain(c2, caps, first[t], ms, d, size, log, tag=f"{tag}t{t}", seed=1000 + 100 * t, prefix=f"clip_t{t}_s") for t, ms in by.items()}); out.skip = wan_svi.overlap_frames(1); return out
+    start = {t: Path(p) for t, p in first.items()}; clips = Clips({t: [] for t in range(len(plan["takes"]))})
     for r, rnd in enumerate(schedule(plan)):
         shots = [{"i": n, "image": str(start[c["take"]]), "motion": c["motion"]} for n, c in enumerate(rnd, 1)]
         out = {n: d / f"clip_t{c['take']}_s{c['seg']}.mp4" for n, c in enumerate(rnd, 1)}
@@ -167,9 +175,9 @@ def _picture_refs(text, n_refs):
     return nums[:2]                                  # the measured cap of two reference images per picture
 
 
-def _convert(src, dst, caps, aspect):
-    v = caps["video"]; ow, oh = v["sizes"][aspect]["out"]
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"minterpolate=fps={v['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
+def _convert(src, dst, caps, aspect, skip=0):
+    v = caps["video"]; ow, oh = v["sizes"][aspect]["out"]; trim = f"trim=start_frame={skip},setpts=PTS-STARTPTS," if skip else ""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"{trim}minterpolate=fps={v['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
 
 
 def _storyboard(job, cfg, caps, p):
@@ -231,7 +239,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None):
     if fv: fv.result()
     segs = []
     for t in range(len(p["takes"])):
-        for s, c in enumerate(clips[t]): o = d / f"seg_t{t}_s{s}.mp4"; _convert(c, o, caps, aspect); segs.append(o)
+        for s, c in enumerate(clips[t]): o = d / f"seg_t{t}_s{s}.mp4"; _convert(c, o, caps, aspect, skip=skip_for(clips, s)); segs.append(o)
     (d / "list.txt").write_text("".join(f"file '{x.name}'\n" for x in segs)); silent = d / "silent.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(d / "list.txt"), "-c", "copy", str(silent)], check=True)
     cur = silent; pad = caps["padding"]

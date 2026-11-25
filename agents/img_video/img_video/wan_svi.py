@@ -51,6 +51,11 @@ def lo_graph(w, shot, hi_name, width, height, frames, fps, motion_count, prev_na
     return wf
 
 
+def overlap_frames(motion_count):
+    """Frames at the start of a clip that replay the previous clip's end: the anchor frame + 4 per carried latent frame (measured: they match at PSNR 35-38; dropping them removes the jerk at the joins)."""
+    return 1 + 4 * motion_count if motion_count else 0
+
+
 def check(cfg, w):
     base = cfg["comfy"]["url"]
     try: comfy._call(base, f"/object_info/{SVI_NODE}")

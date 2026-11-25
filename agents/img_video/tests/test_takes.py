@@ -146,6 +146,26 @@ class ChainMode(unittest.TestCase):
         _, svi, anim, _ = self.run_chain("frame"); self.assertEqual(svi, []); self.assertTrue(anim)
 
 
+class Overlap(unittest.TestCase):
+    """An SVI clip begins by replaying the last 5 frames of the previous clip (measured: frames 1-5 of a clip match the previous clip's frames 77-81 at PSNR 35-38), so the motion steps back
+    ~0.3 s at every join (a jerk every ~5 s). Dropping exactly those frames from every clip after a take's first removes it; dropping more makes it worse (measured)."""
+    def test_the_overlap_is_the_anchor_frame_plus_four_per_carried_latent_frame(self):
+        self.assertEqual(takes.wan_svi.overlap_frames(1), 5); self.assertEqual(takes.wan_svi.overlap_frames(2), 9); self.assertEqual(takes.wan_svi.overlap_frames(0), 0)
+
+    def convert_cmd(self, **kw):
+        with mock.patch.object(takes.subprocess, "run") as run: takes._convert("in.mp4", "out.mp4", CAPS, "16:9", **kw)
+        return run.call_args[0][0]
+
+    def test_skip_trims_before_the_interpolation_and_zero_leaves_the_old_command_alone(self):
+        vf = self.convert_cmd(skip=5)[self.convert_cmd(skip=5).index("-vf") + 1]; self.assertTrue(vf.startswith("trim=start_frame=5,setpts=PTS-STARTPTS,minterpolate="))
+        old = self.convert_cmd()[self.convert_cmd().index("-vf") + 1]; self.assertTrue(old.startswith("minterpolate=")); self.assertEqual(self.convert_cmd(skip=0), self.convert_cmd())
+
+    def test_the_chain_reports_the_frames_to_drop_only_for_svi_and_only_after_a_takes_first_clip(self):
+        t = ChainMode(); svi, _, _, _ = t.run_chain("svi")[0:4]; fr = t.run_chain("frame")[0]
+        self.assertEqual(svi.skip, 5); self.assertEqual(fr.skip, 0)
+        self.assertEqual([takes.skip_for(svi, s) for s in (0, 1, 2)], [0, 5, 5]); self.assertEqual([takes.skip_for(fr, s) for s in (0, 1)], [0, 0])
+
+
 class Audio(unittest.TestCase):
     def test_each_line_starts_at_its_clip_and_a_line_never_overlaps_the_next(self):
         starts = takes.line_starts([5.0, 5.0, 5.0], [2.0, 6.5, 1.0], lead=0.4, tail=0.3)
