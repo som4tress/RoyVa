@@ -69,7 +69,7 @@ def last_frame(src, dst):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.12", "-i", str(src), "-update", "1", "-frames:v", "1", str(dst)], check=True); return dst
 
 
-def chain(cfg, caps, anchor_png, motions, out_dir, size, log=lambda m: None, motion_count=1, tag="svi", seed=1000, refresh_every=0, prefix="clip"):
+def chain(cfg, caps, anchor_png, motions, out_dir, size, log=lambda m: None, motion_count=1, tag="svi", seed=1000, refresh_every=0, prefix="clip", on_clip=None):
     """One clip per motion prompt, every clip anchored to `anchor_png`; with refresh_every=K the anchor becomes the last frame of the previous clip at clips K, 2K, ... (so the scene can move on). Returns the list of mp4 paths."""
     from pathlib import Path
     base, w, v = cfg["comfy"]["url"], cfg["wan"], caps["video"]; width, height = size; frames, fps = v["frames"], v["wan_fps"]; out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
@@ -83,4 +83,5 @@ def chain(cfg, caps, anchor_png, motions, out_dir, size, log=lambda m: None, mot
         vids, fin = wan.run_multi(base, lo_graph(w, shot, hi, width, height, frames, fps, motion_count, use_prev), w["timeout"])
         p = out_dir / f"{prefix}{k}.mp4"; p.write_bytes(vids["4200"]); clips.append(p); prev = wan.upload(base, fin["3200"], f"{tag}_final{k}.latent")
         log(f"svi clip {k + 1}/{len(motions)} {round(time.time() - t0, 1)}s")
+        if on_clip: on_clip(k)
     return clips

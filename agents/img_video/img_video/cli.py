@@ -82,7 +82,9 @@ def cmd_take(a, cfg, caps):
     from . import takes
     _stop_on_sigterm(cfg)
     root = config.jobs_dir(cfg); root.mkdir(parents=True, exist_ok=True)
-    job = Job.create(root, {"query": a.query, "aspect": a.aspect, "video": True, "seconds": a.seconds})
+    req = {"query": a.query, "aspect": a.aspect, "video": True, **({"seconds": a.seconds} if a.seconds else {})}
+    if getattr(a, "research_file", None): req["research_text"] = Path(a.research_file).read_text()
+    job = Job.create(root, req)
     if a.reference: job.add_references([tuple(r.rsplit("|", 1)) if "|" in r else r for r in a.reference])
     print(f"job {job.id}", file=sys.stderr)
     out = takes.run(job, cfg, caps, a.seconds, a.aspect, chain_arg=a.chain, pictures_only=a.pictures_only); job.state["status"] = "done"; job.save()
@@ -117,7 +119,7 @@ def main(argv=None):
     ft = sub.add_parser("fit", help="shorten a picture prompt of any length to the cap (rewrite by the local writer, then a word-boundary cut); used by the chat image tool before it reaches the 3090")
     ft.add_argument("prompt", nargs="?"); ft.add_argument("--stdin", action="store_true"); ft.add_argument("--cap", type=int); ft.add_argument("--json", action="store_true"); ft.set_defaults(fn=cmd_fit)
     tk = sub.add_parser("take", help="a seamless video from a prompt: one picture per take, clips chained from the last frame, optional narration and background music")
-    tk.add_argument("query"); tk.add_argument("--pictures-only", action="store_true", help="plan and draw the first picture of each take, then stop (a preview, about 1.5 min)"); tk.add_argument("--chain", default=None, choices=["auto", "svi", "frame"], help="how clips of a take are chained: svi (anchored to the take's picture, no colour build-up), frame (from the last frame), auto = svi when the box has it (default)"); tk.add_argument("--seconds", type=int, default=15); tk.add_argument("--aspect", default="16:9", choices=["9:16", "16:9", "1:1"]); tk.add_argument("--json", action="store_true")
+    tk.add_argument("query"); tk.add_argument("--pictures-only", action="store_true", help="plan and draw the first picture of each take, then stop (a preview, about 1.5 min)"); tk.add_argument("--chain", default=None, choices=["auto", "svi", "frame"], help="how clips of a take are chained: svi (anchored to the take's picture, no colour build-up), frame (from the last frame), auto = svi when the box has it (default)"); tk.add_argument("--seconds", type=int, default=None, help="video length when the request text states none (the text wins; default 30)"); tk.add_argument("--research-file", help="use the text in this file as the web research (facts the caller already found)"); tk.add_argument("--aspect", default="16:9", choices=["9:16", "16:9", "1:1"]); tk.add_argument("--json", action="store_true")
     tk.add_argument("--reference", action="append", default=[], help="a photo of a subject of the video (jpg/png/webp, repeat the option), optionally followed by '|' and what the user called it"); tk.set_defaults(fn=cmd_take)
     st = sub.add_parser("status", help="show a job's stages"); st.add_argument("job"); st.set_defaults(fn=cmd_status)
     a = ap.parse_args(argv)

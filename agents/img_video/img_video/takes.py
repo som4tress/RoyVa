@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import comfy, config, director, guard, llm, music, verify, video, voices, wan, wan_svi
+from . import comfy, config, director, guard, llm, music, progress, verify, video, voices, wan, wan_svi
 from .jobs import Job, fingerprint
 
 MAX_SEGMENTS = 12          # clips per video (about a minute)
@@ -34,6 +34,22 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
 
 
 def clip_seconds(caps): return video.clip_seconds(caps)
+
+
+def max_seconds(caps):
+    """The longest video the takes path makes: MAX_SEGMENTS clips, the first whole and every later one shortened by the SVI overlap."""
+    v = caps["video"]; return (v["frames"] + (MAX_SEGMENTS - 1) * (v["frames"] - wan_svi.overlap_frames(1))) / v["wan_fps"]
+
+
+def length_note(seconds, caps):
+    m = max_seconds(caps); return f"the longest video this path makes is about {m:.0f} s; {float(seconds):g} s was asked for" if float(seconds) > m + 1 else ""
+
+
+def resolve_seconds(plan, arg):
+    """The length: what the director planner read from the request text (or was passed), else the caller's, else 30."""
+    s = plan.get("seconds") if isinstance(plan, dict) else None
+    if isinstance(s, (int, float)) and not isinstance(s, bool) and s > 0: return s
+    return arg if isinstance(arg, (int, float)) and not isinstance(arg, bool) and arg > 0 else 30
 
 
 def budget(caps, genders):
@@ -122,7 +138,7 @@ def chain_mode(cfg, arg=None):
     return m
 
 
-def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None):
+def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None, on_clip=None):
     """{take: [clip paths]}. "svi": every clip of a take is anchored to the take's picture plus the last latent frame of the previous clip (no decay measured over 8 clips, wan_svi.py);
     "frame": clip 0 of a take starts from its picture, every later clip from the last frame of the one before (colour and noise build up past ~20 s); "auto": svi when the box has it, else frame."""
     mode = chain_mode(cfg, mode); c2, size = wan_cfg(cfg, caps, aspect); d = Path(d)
@@ -135,13 +151,14 @@ def chain(cfg, caps, plan, first, d, log, tag="tk", aspect="16:9", mode=None):
         by = {t: [] for t in range(len(plan["takes"]))}
         for rnd in schedule(plan):
             for c in rnd: by[c["take"]].append(c["motion"])
-        out = Clips({t: wan_svi.chain(c2, caps, first[t], ms, d, size, log, tag=f"{tag}t{t}", seed=1000 + 100 * t, prefix=f"clip_t{t}_s") for t, ms in by.items()}); out.skip = wan_svi.overlap_frames(1); return out
+        out = Clips({t: wan_svi.chain(c2, caps, first[t], ms, d, size, log, tag=f"{tag}t{t}", seed=1000 + 100 * t, prefix=f"clip_t{t}_s", on_clip=on_clip) for t, ms in by.items()}); out.skip = wan_svi.overlap_frames(1); return out
     start = {t: Path(p) for t, p in first.items()}; clips = Clips({t: [] for t in range(len(plan["takes"]))})
     for r, rnd in enumerate(schedule(plan)):
         shots = [{"i": n, "image": str(start[c["take"]]), "motion": c["motion"]} for n, c in enumerate(rnd, 1)]
         out = {n: d / f"clip_t{c['take']}_s{c['seg']}.mp4" for n, c in enumerate(rnd, 1)}
         wan.animate(c2, caps, shots, size, f"{tag}r{r}", lambda i: out[i], log)
         for n, c in enumerate(rnd, 1):
+            if on_clip: on_clip(c["seg"])
             clips[c["take"]].append(out[n])
             if c["seg"] + 1 < plan["takes"][c["take"]]["segments"]: start[c["take"]] = Path(last_frame(out[n], d / f"take{c['take']}_seg{c['seg']}_last.png"))
     return clips
@@ -232,13 +249,15 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
         for k, subs in enumerate(subjects, 1):
             if subs: refs.append({"number": k, "kind": subs[0].get("kind", "person"), "what": subs[0].get("what", ""), "look": ", ".join((x.get("what") or x.get("kind") or "person") + ": " + x.get("look", "") for x in subs)[:160]})
         cleans = director.clean_references(cfg, {"references": job.reference_paths()}, {"characters": [{"photos": [r["number"]]} for r in refs]}, subjects)
-    pipeline.plan(job, cfg, caps); facts = ""                      # the same planner as the director path decides whether facts must be looked up (and how)
+    pipeline.plan(job, cfg, caps); facts = ""; seconds = resolve_seconds(job.read("plan.json"), seconds)
+    if length_note(seconds, caps): log("  " + length_note(seconds, caps))                      # the same planner as the director path decides whether facts must be looked up (and how)
     if job.read("plan.json").get("needs_web"): pipeline.do_research(job, cfg, caps); facts = director._facts(job.read("research.json"))
     p = plan(cfg, caps, query, seconds, refs, facts); job.write("takes_plan.json", p)
     log(f"  plan: {len(p['takes'])} take(s), {sum(t['segments'] for t in p['takes'])} clip(s), narrated={p['narrated']}, music={p['music']}")
     ids = _storyboard(job, cfg, caps, p) if p["narrated"] and any(e["text"] for e in p["lines"]) else []
     base = cfg["comfy"]["url"]; w, h = pipeline.picture_size(cfg, caps, {"aspect": aspect, "video": True}); pool = ThreadPoolExecutor(1)
     fv = pool.submit(video.voice, job, cfg, caps) if ids else None
+    if ids: progress.stage("voice", "running")
     first = {}
     with guard.gpu_lock(log=log):
         comfy.preflight(base, cfg["comfy"]); comfy.wait_until_free(base, log=log)
@@ -252,6 +271,7 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
                     (d / f"clean{k}.png").write_bytes(png); photos[k - 1] = d / f"clean{k}.png"; log(f"  clean reference of photo {k} in {secs:.1f}s")
                 except comfy.ComfyError as e: log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
             names = {k: comfy.upload(base, q.read_bytes(), f"tk_ref_{job.id[:20]}_{k}{q.suffix}") for k, q in enumerate(photos, 1)}
+        progress.stage("images", "running"); progress.update(pictures_total=len(p["takes"]), pictures_done=0)
         for t, tk in enumerate(p["takes"]):
             nums, ptext = picture_refs(tk["picture"], len(names)); kw = {"refs": [names[k] for k in nums]} if nums else {}
             prompt = ", ".join(x for x in (ptext, cfg["policy"].get("image_text")) if x)
@@ -264,10 +284,13 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
                 except Exception as e: log(f"    check of take {t + 1} skipped ({str(e)[:80]})"); break                 # noqa: BLE001
                 log(f"    check of take {t + 1}: " + ("matches" if ok else "; ".join(problems)[:160]))
                 if ok: break
-            first[t] = d / f"take{t}.png"
+            first[t] = d / f"take{t}.png"; progress.update(pictures_done=t + 1)
         if pictures_only: return [first[t] for t in sorted(first)]                                      # a preview: the planner's pictures, no clips
-        clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect, mode=chain_arg)
-    if fv: fv.result()
+        progress.stage("images", "done"); progress.stage("clips", "running"); n_clips = sum(t["segments"] for t in p["takes"]); done = [0]; progress.update(shots_total=n_clips, shots_done=0)
+        def on_clip(_k=None): done[0] += 1; progress.update(shots_done=min(done[0], n_clips))
+        clips = chain(cfg, caps, p, first, d, log, tag=job.id[-12:].replace("-", ""), aspect=aspect, mode=chain_arg, on_clip=on_clip); progress.stage("clips", "done")
+    if fv: fv.result(); progress.stage("voice", "done")
+    progress.stage("video", "running")
     segs, cdur = [], []; v = caps["video"]                                      # one file per take when its clips overlap (faded together), else one per clip
     for t in range(len(p["takes"])):
         cl = clips[t]
@@ -291,3 +314,4 @@ def run(job, cfg, caps, seconds, aspect="16:9", chain_arg=None, pictures_only=Fa
     else: out.write_bytes(cur.read_bytes())
     video.fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024))
     job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "takes": len(p["takes"]), "clips": len(cdur), "narrated": bool(ids), **({"music": track["id"]} if track else {})}); return out
+    progress.stage("video", "done")

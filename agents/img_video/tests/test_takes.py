@@ -128,10 +128,13 @@ class ChainMode(unittest.TestCase):
         bare = copy.deepcopy(CFG); bare.get("takes", {}).pop("chain", None); self.assertEqual(takes.chain_mode(bare, None), "auto")
         with self.assertRaises(ValueError): takes.chain_mode(CFG, "fast")
 
-    def run_chain(self, mode, svi_ok=True):
+    def run_chain(self, mode, svi_ok=True, on_clip=None):
         plan = self.plan(); svi_calls, animate_calls, logs = [], [], []
-        def svi_chain(cfg, caps, anchor, motions, out_dir, size, log=None, motion_count=1, tag="svi", seed=1000, refresh_every=0, prefix="clip"):
-            svi_calls.append((str(anchor), list(motions), seed, tag, prefix)); return [Path(out_dir) / f"{prefix}{k}.mp4" for k in range(len(motions))]
+        def svi_chain(cfg, caps, anchor, motions, out_dir, size, log=None, motion_count=1, tag="svi", seed=1000, refresh_every=0, prefix="clip", on_clip=None):
+            svi_calls.append((str(anchor), list(motions), seed, tag, prefix))
+            for k in range(len(motions)):
+                if on_clip: on_clip(k)
+            return [Path(out_dir) / f"{prefix}{k}.mp4" for k in range(len(motions))]
         def check(cfg, w):
             if not svi_ok: raise takes.comfy.ComfyError("node missing")
         def animate(cfg, caps, shots, size, tag, out_for, log=None):
@@ -143,7 +146,7 @@ class ChainMode(unittest.TestCase):
             for f in first.values(): f.write_bytes(b"png")
             with mock.patch.object(takes.wan_svi, "chain", svi_chain), mock.patch.object(takes.wan_svi, "check", check), mock.patch.object(takes.wan, "animate", animate), \
                  mock.patch.object(takes, "last_frame", lambda s, t: (Path(t).write_bytes(b"x"), t)[1]):
-                clips = takes.chain(CFG, CAPS, plan, first, d, logs.append, mode=mode)
+                clips = takes.chain(CFG, CAPS, plan, first, d, logs.append, mode=mode, on_clip=on_clip)
         return clips, svi_calls, animate_calls, logs
 
     def test_svi_runs_each_take_from_its_own_picture_with_its_own_motions_and_seed(self):
@@ -151,6 +154,11 @@ class ChainMode(unittest.TestCase):
         self.assertEqual([(c[1], c[2] != 0) for c in svi], [(["m1", "m2"], True), (["m3"], True)]); self.assertTrue(svi[0][0].endswith("t0.png") and svi[1][0].endswith("t1.png"))
         self.assertNotEqual(svi[0][2], svi[1][2]); self.assertNotEqual(svi[0][3], svi[1][3]); self.assertEqual(anim, [])                  # no last-frame chaining at all
         self.assertEqual([len(clips[0]), len(clips[1])], [2, 1]); self.assertTrue(clips[0][0].name.startswith("clip_t0_s"))
+
+    def test_every_finished_clip_is_reported_for_the_progress_bar_in_both_modes(self):
+        seen = []
+        t = ChainMode(); t.run_chain("svi", on_clip=lambda k=None: seen.append("svi")); self.assertEqual(len(seen), 3)
+        seen.clear(); t.run_chain("frame", on_clip=lambda k=None: seen.append("frame")); self.assertEqual(len(seen), 3)
 
     def test_auto_uses_svi_when_the_box_has_it(self):
         _, svi, anim, _ = self.run_chain("auto"); self.assertEqual(len(svi), 2); self.assertEqual(anim, [])
@@ -164,6 +172,17 @@ class ChainMode(unittest.TestCase):
 
     def test_frame_never_touches_svi(self):
         _, svi, anim, _ = self.run_chain("frame"); self.assertEqual(svi, []); self.assertTrue(anim)
+
+
+class Length(unittest.TestCase):
+    """The length comes from the request text (the director planner reads it), else the caller's, else 30 s; the takes path caps it at its own maximum."""
+    def test_the_stated_length_wins_then_the_callers_then_thirty(self):
+        self.assertEqual(takes.resolve_seconds({"seconds": 45}, 20), 45); self.assertEqual(takes.resolve_seconds({}, 20), 20); self.assertEqual(takes.resolve_seconds({}, None), 30)
+        self.assertEqual(takes.resolve_seconds({"seconds": "soon"}, None), 30); self.assertEqual(takes.resolve_seconds({"seconds": 0}, 12), 12)
+
+    def test_a_request_longer_than_the_path_allows_is_reported_not_silently_cut(self):
+        n = takes.max_seconds(CAPS); self.assertGreater(n, 40); self.assertLess(n, 70)
+        self.assertIn("longest", takes.length_note(120, CAPS)); self.assertEqual(takes.length_note(30, CAPS), "")
 
 
 class Overlap(unittest.TestCase):
@@ -243,6 +262,10 @@ class Cli(unittest.TestCase):
 
     def test_a_failed_first_picture_is_redrawn_up_to_the_takes_retry_setting(self):
         src = open(takes.__file__).read(); self.assertIn("picture_retries", src); self.assertIn("picture_retries", open(__import__("pathlib").Path(takes.__file__).parent.parent / "config.toml").read())
+
+    def test_the_take_command_reads_the_length_from_the_request_and_takes_facts_from_a_file(self):
+        from img_video import cli
+        src = open(cli.__file__).read(); self.assertIn("--research-file", src); i = src.index('tk.add_argument("query")'); self.assertIn("--seconds\", type=int, default=None", src[i:i + 900])
 
     def test_the_take_command_takes_a_chain_option_with_three_values(self):
         from img_video import cli

@@ -22,6 +22,15 @@ KEEP_IMAGES, KEEP_VIDEOS = 80, 12
 GRACE_S = 20                      # after a cancel the agent gets this long to tell ComfyUI to interrupt and exit before it is killed
 
 
+def engine():
+    """Which agent path makes videos: "take" (the seamless one, default) or "director" (the old slideshow-style one). ROYVA_IMGVIDEO_ENGINE, else the flag file runtime/gateway/img_video_engine, read on every call (no restart)."""
+    e = os.environ.get("ROYVA_IMGVIDEO_ENGINE")
+    if not e:
+        try: e = Path(os.environ.get("ROYVA_IMGVIDEO_ENGINE_FLAG", ROOT / "runtime" / "gateway" / "img_video_engine")).read_text().strip()
+        except OSError: e = ""
+    return e if e in ("take", "director") else "take"
+
+
 def agent_cmd(spec):
     extra = []
     if spec.get("research_text"):                      # facts the caller already found: the agent skips its own web research
@@ -30,6 +39,8 @@ def agent_cmd(spec):
     for photo in spec.get("references") or []: extra += ["--reference", photo]               # photos of the main character (already checked to be the user's own, from the inbox)
     if os.environ.get("ROYVA_IMGVIDEO_CMD"):
         return json.loads(os.environ["ROYVA_IMGVIDEO_CMD"]) + [spec["query"]] + (["--video"] if spec["kind"] == "video" else []) + extra
+    if spec["kind"] == "video" and engine() == "take":            # the seamless path: one picture per take, clips chained with SVI, voice and music (the agent reads a length written in the query itself)
+        return ["/usr/bin/python3", "-m", "img_video", "take", spec["query"], "--aspect", spec.get("aspect") or "16:9", "--json"] + extra
     return (["/usr/bin/python3", "-m", "img_video", "run", spec["query"], "--aspect", spec.get("aspect", "1:1"), "--json"] + (["--count", str(spec["count"])] if spec.get("count") else [])
             + (["--video"] if spec["kind"] == "video" else []) + extra)
 
@@ -83,7 +94,9 @@ def produce(spec):
     if not res.get("ok"): return {"ok": False, "kind": kind, "error": str(res.get("error") or "the agent failed")[:300]}
     secs = res.get("stage_seconds") or {}
     if kind == "video":
-        v = res.get("video") or {}; src = Path(v.get("path", ""))
+        v = res.get("video") or {}
+        if isinstance(v, str): v = {"path": v, "seconds": res.get("seconds"), "mb": res.get("mb")}          # `take` reports its video as a path
+        src = Path(v.get("path", ""))
         if not src.is_file(): return {"ok": False, "kind": kind, "error": "the finished video is missing on disk"}
         VIDEO_DIR.mkdir(parents=True, exist_ok=True); dst = VIDEO_DIR / f"video-{res['job']}.mp4"; shutil.copy2(src, dst); prune(VIDEO_DIR, "video-*.mp4", KEEP_VIDEOS)
         return {"ok": True, "kind": "video", "title": v.get("title") or res.get("title", ""), "video": {"path": str(dst), "seconds": v.get("seconds"), "mb": v.get("mb")}, "stage_seconds": secs}

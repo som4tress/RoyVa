@@ -281,5 +281,52 @@ class T(unittest.TestCase):
         self.assertEqual(s.rpc("tools/list", ident=2)["id"], 2); s.close()
 
 
+class RunnerEngine(unittest.TestCase):
+    """Videos made from Telegram use the seamless `take` path by default; pictures and the old director path (engine=director) are unchanged."""
+    def runner(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("img_runner_under_test", Path(__file__).with_name("runner.py")); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()); self.old = {k: os.environ.pop(k, None) for k in ("ROYVA_IMGVIDEO_CMD", "ROYVA_IMGVIDEO_ENGINE")}
+        os.environ["ROYVA_IMGVIDEO_ENGINE_FLAG"] = str(self.tmp / "no_engine_flag"); os.environ["ROYVA_OUTBOX_DIR"] = str(self.tmp / "outbox")
+
+    def tearDown(self):
+        for k, v in self.old.items():
+            if v is not None: os.environ[k] = v
+        os.environ.pop("ROYVA_IMGVIDEO_ENGINE_FLAG", None); os.environ.pop("ROYVA_OUTBOX_DIR", None); os.environ.pop("ROYVA_IMGVIDEO_ENGINE", None)
+
+    def test_a_video_uses_take_by_default_with_its_length_aspect_and_photos(self):
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "a couple in Paris", "aspect": "16:9", "seconds": 40, "references": ["/p/a.jpg", "/p/b.jpg"]})
+        self.assertEqual(cmd[:4], ["/usr/bin/python3", "-m", "img_video", "take"]); self.assertEqual(cmd[4], "a couple in Paris"); self.assertIn("--json", cmd); self.assertEqual(cmd[cmd.index("--seconds") + 1], "40")
+        self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9"); self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "--reference"], ["/p/a.jpg", "/p/b.jpg"]); self.assertNotIn("--video", cmd)
+
+    def test_a_video_without_a_stated_aspect_or_length_passes_neither_length_nor_a_square(self):
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "x"}); self.assertNotIn("--seconds", cmd); self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9")
+
+    def test_facts_the_chat_model_found_reach_take_as_a_file(self):
+        r = self.runner(); cmd = r.agent_cmd({"job": "jf", "kind": "video", "query": "x", "research_text": "Fact."}); f = Path(cmd[cmd.index("--research-file") + 1]); self.assertEqual(f.read_text(), "Fact.")
+
+    def test_pictures_still_use_the_director_run_command(self):
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "set", "query": "6 pictures", "aspect": "1:1", "count": 6}); self.assertEqual(cmd[3], "run"); self.assertNotIn("take", cmd); self.assertEqual(cmd[cmd.index("--count") + 1], "6")
+
+    def test_engine_director_gives_exactly_the_old_video_command_by_env_or_flag_file(self):
+        spec = {"job": "j", "kind": "video", "query": "q", "aspect": "9:16", "seconds": 30}
+        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "director"; a = self.runner().agent_cmd(spec); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
+        self.assertEqual(a, ["/usr/bin/python3", "-m", "img_video", "run", "q", "--aspect", "9:16", "--json", "--video", "--seconds", "30"])
+        (self.tmp / "no_engine_flag").write_text("director\n"); self.assertEqual(self.runner().agent_cmd(spec), a)
+
+    def test_take_reports_its_video_as_a_path_and_the_wrapper_turns_it_into_the_usual_result(self):
+        r = self.runner(); v = self.tmp / "v.mp4"; v.write_bytes(bytes(100)); r.VIDEO_DIR = self.tmp / "videos"
+        out = json.dumps({"ok": True, "job": "j9", "video": str(v), "path": str(v), "seconds": 28.7, "mb": 12.0, "takes": 1, "clips": 6, "narrated": False})
+        r.run_agent = lambda spec: (out, "", "ok"); res = r.produce({"job": "j9", "kind": "video", "query": "q"})
+        self.assertTrue(res["ok"]); self.assertEqual(res["video"]["seconds"], 28.7); self.assertEqual(Path(res["video"]["path"]).parent, self.tmp / "videos"); self.assertTrue(Path(res["video"]["path"]).is_file())
+
+    def test_the_director_result_shape_still_works(self):
+        r = self.runner(); v = self.tmp / "d.mp4"; v.write_bytes(bytes(100)); r.VIDEO_DIR = self.tmp / "videos"
+        out = json.dumps({"ok": True, "job": "j8", "video": {"path": str(v), "seconds": 14.0, "mb": 1.0, "title": "T"}}); r.run_agent = lambda spec: (out, "", "ok")
+        res = r.produce({"job": "j8", "kind": "video", "query": "q"}); self.assertTrue(res["ok"]); self.assertEqual(res["title"], "T"); self.assertEqual(res["video"]["seconds"], 14.0)
+
+
 if __name__ == "__main__":
     unittest.main()

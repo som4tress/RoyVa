@@ -46,6 +46,17 @@ class Refresh(unittest.TestCase):
             a = Path(d) / "a.png"; a.write_bytes(b"x"); wan_svi.chain(CFG, CAPS, a, ["m"] * n, Path(d) / "o", (832, 480), refresh_every=refresh_every)
         return shots
 
+    def test_every_finished_clip_is_reported(self):
+        got = []
+        def fake_upload(base, data, name): return name
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(wan_svi.wan, "upload", fake_upload), mock.patch.object(wan_svi.wan, "run_multi", lambda *a, **k: ({"4200": b"v"}, {"2200": b"l", "3200": b"l"})), \
+             mock.patch.object(wan_svi.comfy, "wait_until_free"), mock.patch.object(wan_svi, "check"):
+            a = Path(d) / "a.png"; a.write_bytes(b"x"); wan_svi.chain(CFG, CAPS, a, ["m"] * 3, Path(d) / "o", (832, 480), on_clip=got.append)
+        self.assertEqual(got, [0, 1, 2])
+
     def test_no_refresh_keeps_the_original_anchor(self): self.assertEqual(set(self.run_chain(0)), {"svi_anchor.png"})
 
     def test_refresh_every_3_changes_the_anchor_at_clips_3_and_6(self):
