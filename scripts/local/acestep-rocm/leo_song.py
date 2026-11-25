@@ -1,4 +1,4 @@
-"""The owner-approved Leo song, run on this machine (ROCm container). This is song.py from scripts/remote/acestep-remote.sh unchanged except the output name: same caption, lyrics, bpm 120, 60 s, seed 42, two variants."""
+"""The owner-approved Leo song, run on this machine (ROCm container). This is the original song.py (box script of 22 Nov, now removed; in git history) unchanged except the output name: same caption, lyrics, bpm 120, 60 s, seed 42, two variants."""
 import json, os, sys, time
 import torch
 from acestep.handler import AceStepHandler

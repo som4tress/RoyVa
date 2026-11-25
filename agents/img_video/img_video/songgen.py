@@ -1,4 +1,4 @@
-"""The agent's client for the ACE-Step music service on the 3090 box (scripts/remote/acestep-service). A door to the box: the address comes from config only (the comfy host and [music] service_port, or [music] service_url),
+"""The agent's client for the ACE-Step music service (scripts/local/acestep-rocm, a container on the owner's machine). The address comes from config only (the comfy host and [music] service_port, or [music] service_url),
 and the caller holds the shared GPU lock. Any failure is a SongError; the caller then uses the local library."""
 import json
 import urllib.error

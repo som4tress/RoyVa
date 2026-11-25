@@ -1,4 +1,4 @@
-"""The optional music of a video: a track picked by mood from a local library (made once by ACE-Step with scripts/remote/acestep.sh library), mixed under the voices by video.mix_music.
+"""The optional music of a video: a track picked by mood from a local library (12 instrumental tracks made once by ACE-Step; their prompts are in presets/songs/library_moods.json), mixed under the voices by video.mix_music.
 Nothing here runs unless the request asks for music, and nothing needs the 3090 or the box at run time."""
 import json
 import os
@@ -24,7 +24,7 @@ def load_library(cfg):
 def require(cfg):
     """Stops early, with the command to run, when music was asked for and there is no library."""
     lib = load_library(cfg)
-    if not lib: raise RuntimeError(f"the music library is empty or missing in {library_dir(cfg) or '[music] dir (not set)'}: run `scripts/remote/acestep.sh library` and then `acestep.sh fetch-library` first")
+    if not lib: raise RuntimeError(f"the music library is empty or missing in {library_dir(cfg) or '[music] dir (not set)'}: generate the 12 tracks from agents/img_video/presets/songs/library_moods.json with the local song service (scripts/local/acestep-rocm/acestep-local.sh) into that folder and add a manifest.json (library_moods.json)")
     return lib
 
 

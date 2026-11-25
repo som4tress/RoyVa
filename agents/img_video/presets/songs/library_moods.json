@@ -1,0 +1,79 @@
+{
+ "note": "The 12 instrumental mood tracks of the music library (the fallback when song generation is unavailable). Generate each with the local song service: caption = prompt, lyrics empty (instrumental), seconds 120, seed 7, bpm as given. Prompts use mood, instruments and tempo only, never an artist or a song name.",
+ "seconds": 120,
+ "seed": 7,
+ "tracks": [
+  {
+   "id": "upbeat_news",
+   "description": "upbeat punchy news-bumper feel, playful and confident, good for satire or a news roundup",
+   "bpm": 118,
+   "prompt": "upbeat punchy instrumental, bright synth stabs and tight drums, confident and playful, news-bumper energy, driving groove, comedic"
+  },
+  {
+   "id": "playful_comedy",
+   "description": "light, quirky and funny, pizzicato and woodwinds",
+   "bpm": 108,
+   "prompt": "playful comedic instrumental, pizzicato strings and bouncy woodwinds, quirky and light-hearted, mischievous"
+  },
+  {
+   "id": "romantic",
+   "description": "romantic and tender, soft piano and strings, slow waltz feel",
+   "bpm": 72,
+   "prompt": "romantic instrumental, soft solo piano with warm strings, slow waltz feel, gentle and tender, spacious, no drums"
+  },
+  {
+   "id": "whimsical_magic",
+   "description": "magical and whimsical, celesta and light strings, adventurous",
+   "bpm": 100,
+   "prompt": "whimsical magical instrumental, celesta and light strings, playful and adventurous, mysterious but warm, light pizzicato"
+  },
+  {
+   "id": "tense_mystery",
+   "description": "tense and suspenseful, low cello and sparse piano",
+   "bpm": 70,
+   "prompt": "tense mystery instrumental, low cello and sparse piano, slow build, dark and suspenseful, quiet"
+  },
+  {
+   "id": "calm_ambient",
+   "description": "calm and peaceful ambient, pads and gentle guitar",
+   "bpm": 66,
+   "prompt": "calm ambient instrumental, soft pads and gentle acoustic guitar, relaxed, peaceful, no drums"
+  },
+  {
+   "id": "epic_cinematic",
+   "description": "big and epic cinematic, heroic orchestra",
+   "bpm": 90,
+   "prompt": "epic cinematic instrumental, heroic brass and driving strings, big drums, rising and triumphant"
+  },
+  {
+   "id": "rock_energetic",
+   "description": "energetic rock, driving guitars and drums, fast and loud",
+   "bpm": 140,
+   "prompt": "energetic rock instrumental, driving electric guitars and powerful drums, fast and loud, racing energy"
+  },
+  {
+   "id": "sad_melancholic",
+   "description": "sad and melancholic, slow piano and strings",
+   "bpm": 60,
+   "prompt": "sad melancholic instrumental, slow solo piano with sustained strings, reflective, sparse, no drums"
+  },
+  {
+   "id": "upbeat_cheerful",
+   "description": "cheerful and friendly, acoustic guitar and light percussion",
+   "bpm": 112,
+   "prompt": "upbeat cheerful instrumental, bright acoustic guitar and light percussion, optimistic, friendly, steady groove"
+  },
+  {
+   "id": "dramatic_orchestral",
+   "description": "dramatic orchestral tension and release",
+   "bpm": 84,
+   "prompt": "dramatic orchestral instrumental, tense strings and timpani, building intensity, cinematic"
+  },
+  {
+   "id": "spooky_dark",
+   "description": "spooky and dark, eerie textures",
+   "bpm": 76,
+   "prompt": "spooky dark instrumental, eerie low drones and sparse bells, creeping and ominous, quiet"
+  }
+ ]
+}

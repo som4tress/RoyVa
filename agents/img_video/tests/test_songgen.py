@@ -1,5 +1,5 @@
-"""A song made per video by the ACE-Step service on the box (scripts/remote/acestep-service): the agent's client, the fallback to the local library, the box-side service's request rules, and the planner's lyrics field.
-The service is the owner's working `song` / `library` code (acestep-remote.sh) behind a small HTTP door: one request at a time, refused when the GPU has no room, the model freed after every song."""
+"""A song made per video by the ACE-Step service on this machine (scripts/local/acestep-rocm): the agent's client, the fallback to the local library, the box-side service's request rules, and the planner's lyrics field.
+The service is the owner's working `song` / `library` code behind a small HTTP door: one request at a time, refused when the GPU has no room, the model freed after every song."""
 import copy
 import importlib.util
 import io
@@ -13,7 +13,7 @@ from unittest import mock
 from img_video import music, songgen, takes
 from test_director_cast import CAPS, CFG
 
-SERVICE = Path(__file__).resolve().parents[3] / "scripts" / "remote" / "acestep-service" / "service.py"
+SERVICE = Path(__file__).resolve().parents[3] / "scripts" / "local" / "acestep-rocm" / "service.py"
 
 
 def service():

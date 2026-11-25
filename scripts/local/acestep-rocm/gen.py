@@ -1,4 +1,4 @@
-"""Stage 2 test: the box service's own generate_audio() (scripts/remote/acestep-service/service.py, mounted at /svc) on the gfx1151 GPU: a 20 s instrumental, timed, with the peak GPU memory."""
+"""Stage 2 test: the box service's own generate_audio() (scripts/local/acestep-rocm/service.py, mounted at /svc) on the gfx1151 GPU: a 20 s instrumental, timed, with the peak GPU memory."""
 import json, os, shutil, sys, time
 sys.path.insert(0, "/svc")
 import torch, service

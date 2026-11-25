@@ -1,0 +1,9 @@
+# LatentSync 1.6 lip sync on this machine's AMD GPU (ROCm PyTorch from the stage-1 image). The project pins torch 2.5.1+cu121 and onnxruntime-gpu: neither is installed here; torch stays the ROCm build (constraints file), onnxruntime is the CPU build.
+FROM acestep-rocm-probe
+RUN apt-get update && apt-get install -y --no-install-recommends git ffmpeg libgl1 libglib2.0-0 build-essential && rm -rf /var/lib/apt/lists/*
+RUN pip freeze | grep -E '^torch==' | tee /tmp/constraints.txt
+RUN git clone --depth 1 https://github.com/bytedance/LatentSync.git /opt/latentsync && cd /opt/latentsync && git log -1 --format='LatentSync commit %h %cd'
+RUN pip install --no-cache-dir -c /tmp/constraints.txt --no-deps torchvision torchaudio --index-url https://rocm.nightlies.amd.com/v2/gfx1151/
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "diffusers>=0.32.2" "transformers>=4.48.0" accelerate einops omegaconf opencv-python-headless mediapipe librosa face-alignment insightface onnxruntime DeepCache imageio imageio-ffmpeg scenedetect ffmpeg-python soundfile huggingface_hub safetensors "numpy<2"
+RUN pip freeze | grep -E '^(torch|torchvision|torchaudio|numpy|onnxruntime|insightface|diffusers|transformers)=='
+WORKDIR /work

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""ACE-Step music service for the 3090 box: the owner's working `song` / `library` code (acestep-remote.sh) behind one small HTTP door.
-Run ON the box with the ACE-Step venv's python (acestep-service.sh start does it). One request at a time. The models are loaded for a request and FREED after it (nothing stays on the shared GPU between songs).
+"""ACE-Step music service: the owner's working `song` / `library` code behind one small HTTP door. Runs in the ROCm container on the owner's own machine (scripts/local/acestep-rocm/acestep-local.sh start); the 3090 box no longer has ACE-Step. One request at a time. The models are loaded for a request and FREED after it (nothing stays on the shared GPU between songs).
 A request is refused with 409 when the GPU does not have room (ComfyUI keeps models loaded after a job; ACE-Step peaks at 12-15 GB), never guessing: the agent then uses its local library.
   GET  /health   -> {"ok", "gpu_used_mib", "max_used_mib", "room", "busy"}            (needs the token)
   POST /generate -> JSON {caption, lyrics ("" = instrumental), seconds 10-240, seed?, bpm?}  ->  200 audio/wav | 400 bad request | 401 | 409 {"error": "gpu_busy"|"busy"} | 500
@@ -59,7 +58,7 @@ _MODELS = {}                                                                    
 
 
 def generate_audio(p, root, ck, out_dir):
-    """The working code of acestep-remote.sh (song / library): turbo DiT + the 1.7B LM, thinking off. Returns the path of the wav. Frees the models afterwards unless ACE_KEEP_LOADED=1."""
+    """The working song / library code of the 22 Nov audition (the same calls): turbo DiT + the 1.7B LM, thinking off. Returns the path of the wav. Frees the models afterwards unless ACE_KEEP_LOADED=1."""
     import torch                                                                    # imported here: validating a request never needs a GPU library
     from acestep.handler import AceStepHandler
     from acestep.llm_inference import LLMHandler

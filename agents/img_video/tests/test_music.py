@@ -44,7 +44,7 @@ class Library(unittest.TestCase):
     def test_a_missing_library_stops_the_job_with_a_message_that_says_what_to_run(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(RuntimeError) as c: music.require(cfg_with_lib(Path(d) / "nothing"))
-            self.assertIn("acestep.sh library", str(c.exception))
+            self.assertIn("library_moods.json", str(c.exception))
             music.require(cfg_with_lib(make_lib(d)))
 
 
@@ -103,7 +103,7 @@ class DirectorField(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", make_fake(ONE, [["harry"], ["harry"]])):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True, "music": {"mood": "rock"}}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
             with self.assertRaises(RuntimeError) as c: director.direct(job, cfg_with_lib(Path(d) / "none"), CAPS)
-            self.assertIn("acestep.sh library", str(c.exception))
+            self.assertIn("library_moods.json", str(c.exception))
 
 
 class Storyboard(unittest.TestCase):

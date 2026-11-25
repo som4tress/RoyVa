@@ -31,7 +31,7 @@ PY
       -p 127.0.0.1:$PORT:$PORT \
       -e ACE_PORT=$PORT -e ACE_HOST=0.0.0.0 -e ACE_MAX_USED_MIB=0 -e ACE_KEEP_LOADED=1 -e ACE_TOKEN_FILE=/work/service-token -e ACE_ROOT=/opt/ace -e ACE_CHECKPOINTS=/work/checkpoints -e ACE_OUT=/work/service-out \
       -e ACESTEP_ROCM_DTYPE=bfloat16 -e MIOPEN_FIND_MODE=FAST \
-      -v "$W:/work" -v "$W/cache:/root/.cache" -v "$W/miopen-config:/root/.config/miopen" -v "$R/scripts/remote/acestep-service:/svc:ro" \
+      -v "$W:/work" -v "$W/cache:/root/.cache" -v "$W/miopen-config:/root/.config/miopen" -v "$D:/svc:ro" \
       acestep-rocm python /svc/service.py
     for i in $(seq 1 20); do sleep 1; curl -s -m 3 -H "X-Token: $(cat "$W/service-token")" "http://127.0.0.1:$PORT/health" && { echo; break; }; done ;;
   stop) docker rm -f "$NAME" ;;
