@@ -28,7 +28,8 @@ PLAN_ASK = ("You plan a short video from a request. The video is made of takes: 
             "never put different events, new objects or changes of place into the clips of one take (a different event or place is a new take). "
             "(2) The first picture shows everyone and everything that moves at full body, wide enough that the movement has room, already in the pose of the action (mid-stride if they travel), unless the request asks for a close-up. "
             "(3) No acrobatics, spins, jumps, handstands, close-ups, cuts or changes of shot size inside a take. "
-            "(4) Describe the place by its most recognisable specific features (landmarks, typical architecture, signs, typical objects); for a named city, building or world, keep one landmark of it in view in the distance, so that the place can be recognised.\n"
+            "(4) Describe the place by its most recognisable specific features (landmarks, typical architecture, signs, typical objects); for a named city, building or world, keep one landmark of it in view in the distance, so that the place can be recognised. "
+            "(5) For a named person or character (from a story, a film or history), write into the picture the features that make them recognisable: face accessories, hair, signature clothing, marks.\n"
             "The video is {seconds} seconds long, so {clips} clips.\n")
 
 
