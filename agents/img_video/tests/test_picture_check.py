@@ -24,6 +24,31 @@ def check(ans, exp=EXP):
     with mock.patch.object(llm, "ask_about_image", return_value=ans) as look: return verify.check_picture(CFG["llm"], b"png", exp), look
 
 
+POSE = "Leo and Harry walking side by side, mid-stride, along a stone path"
+
+
+def pose_answer(pose_ok): return json.dumps({"place_ok": True, "counts": {"Leo": 1, "Maya": 1}, "pose_ok": pose_ok})
+
+
+class Pose(unittest.TestCase):
+    """takes.py also asks whether everyone is in the pose the picture text gives (SVI anchors every clip to this picture: a dog drawn sitting glides along sitting). Only when the caller passes "pose": the director path's question is unchanged."""
+    def test_without_a_pose_the_question_is_exactly_the_old_one(self):
+        _, look = check(answer()); self.assertNotIn("pose", look.call_args[0][2].lower())
+
+    def test_with_a_pose_the_question_carries_the_description_and_asks_for_pose_ok(self):
+        _, look = check(pose_answer(True), {**EXP, "pose": POSE}); t = look.call_args[0][2]; self.assertIn(POSE, t); self.assertIn("pose_ok", t)
+
+    def test_a_subject_who_sits_when_the_description_moves_them_fails_and_says_so(self):
+        ok, problems = check(pose_answer(False), {**EXP, "pose": POSE})[0]; self.assertFalse(ok); self.assertTrue(any("pose" in p for p in problems), problems)
+
+    def test_a_good_pose_passes_and_a_missing_answer_passes(self):
+        self.assertEqual(check(pose_answer(True), {**EXP, "pose": POSE})[0], (True, [])); self.assertEqual(check(answer(), {**EXP, "pose": POSE})[0], (True, []))
+
+    def test_the_pose_wording_names_no_topic(self):
+        low = verify.POSE_ASK.lower()
+        for w in ("paris", "dog", "harry", "hogwarts", "car", "news", "weather", "dance"): self.assertNotIn(w, low)
+
+
 class Question(unittest.TestCase):
     def test_it_asks_one_json_question_with_the_place_and_each_subject(self):
         (ok, _), look = check(answer()); self.assertEqual(look.call_count, 1); self.assertTrue(look.call_args[1].get("json_mode")); t = look.call_args[0][2]
