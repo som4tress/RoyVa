@@ -57,12 +57,14 @@ def cmd_run(a, cfg, caps):
     else:
         req = {"query": a.query, "count": a.count, "aspect": a.aspect, "video": bool(a.video), **({"seconds": a.seconds} if getattr(a, "seconds", None) else {}), **({"music": {"mood": a.music}} if getattr(a, "music", None) else {})}
         if getattr(a, "research_file", None): req["research_text"] = Path(a.research_file).read_text()
+        if getattr(a, "chain", None): req["chain"] = a.chain                                     # kept with the job, so a resume chains the same way
         job = Job.create(root, req)
         if a.reference:
             try: job.add_references([tuple(r.rsplit("|", 1)) if "|" in r else r for r in a.reference])
             except ValueError as e:
                 if a.json: print(_json.dumps({"ok": False, "job": job.id, "error": str(e)})); raise SystemExit(2)
                 raise
+    if job.state["request"].get("chain"): cfg = {**cfg, "director": {**(cfg.get("director") or {}), "chain": job.state["request"]["chain"]}}         # this job's [director] chain
     if not a.json: print(f"job {job.id}")
     try:
         pipeline.run(job, cfg, caps, stop_after=a.stop_after, with_video=a.video)
@@ -113,6 +115,7 @@ def main(argv=None):
     rn.add_argument("--seconds", type=int, help="video length the user stated (the planner uses it only when the query text states no length)")
     rn.add_argument("--reference", action="append", default=[], help="a photo of a person in the story (jpg/png/webp, up to 6; repeat the option), optionally followed by '|' and what the user called them: 'photo.jpg|my wife'; the pictures that show them keep their likeness (Qwen-Image 2.1 reference images)")
     rn.add_argument("--research-file", help="use the text in this file as the web research instead of asking the gateway (no gateway call is made)")
+    rn.add_argument("--chain", choices=["off", "auto", "svi", "frame"], help="this job's [director] chain: shots that continue the one before are chained into one take (default: the config's, off)")
     im = sub.add_parser("image", help="one picture from the user's own words (no director): shortened by the guard if long, drawn on the 3090 (this machine's GPU as the fallback)")
     im.add_argument("prompt", nargs="?"); im.add_argument("--stdin", action="store_true"); im.add_argument("--aspect", default="1:1", choices=["9:16", "16:9", "1:1"]); im.add_argument("--size", help="WxH, overrides --aspect")
     im.add_argument("--seed", type=int); im.add_argument("--json", action="store_true"); im.set_defaults(fn=cmd_image)

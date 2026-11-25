@@ -1,6 +1,7 @@
 """Image-set pipeline: plan -> research -> items -> images -> result. Each stage is resumable (see jobs.py). The agent returns file paths and captions; delivering them (Telegram, etc.) is the caller's job.
 Nothing here is specific to a topic: the query decides the number of pictures, whether the web is needed, the tone and the style."""
 import queue
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import comfy, config, director, guard, llm, local_sd, progress, research, verify, video
 from .jobs import Job, fingerprint
 
-V = {"plan": 8, "research": 2, "direct": 6, "images": 11}     # per-stage prompt version: bump when that stage's prompt or logic changes so old results are not reused
+V = {"plan": 8, "research": 2, "direct": 7, "images": 12}     # per-stage prompt version: bump when that stage's prompt or logic changes so old results are not reused
 
 
 def policy_text(cfg):
@@ -174,6 +175,8 @@ def _images(job, cfg, caps, source):
                 (job.dir / "clean" / f"{k}.png").write_bytes(png); replaced[k] = job.dir / "clean" / f"{k}.png"; job.log(f"  clean reference of photo {k} in {secs:.1f}s (replaces the photo as the reference)")
             except (comfy.ComfyError, OSError, IndexError) as e: job.log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
     for i, x in source.items():
+        if x.get("continues") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file():          # a shot that continues the one before has no picture of its own: its clip goes on from the take's first picture
+            shutil.copyfile(job.dir / "images" / f"{i - 1:02d}.png", job.dir / "images" / f"{i:02d}.png"); job.log(f"  image {i}/{n}: continues shot {i - 1} (not drawn)"); progress.update(pictures_done=i, pictures_total=n); continue
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
             if local or comfy.backend(cfg["comfy"]) != "qwen-image-21": raise comfy.ComfyError("reference photos need the qwen-image-21 picture backend on the 3090")
             ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
@@ -215,7 +218,7 @@ def result(job, cfg, caps):
 
 
 STAGES = ["plan", "research", "direct", "images", "result", "storyboard", "voice", "clips", "video"]
-VIDEO_V = {"storyboard": 1, "voice": 1, "clips": 1, "video": 3}
+VIDEO_V = {"storyboard": 2, "voice": 1, "clips": 1, "video": 3}
 
 
 def run(job, cfg, caps, stop_after=None, with_video=False):
@@ -231,7 +234,7 @@ def run(job, cfg, caps, stop_after=None, with_video=False):
 
 
 def _direct_inputs(base, job, cfg, caps, req, pl):
-    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps),
+    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, tempo_only=bool(req.get("video")) and video.chained(cfg)),
                 cap=cfg["limits"]["image_prompt_chars"], image_text=cfg["policy"].get("image_text", ""), director=cfg.get("director", {}))
 
 
@@ -326,7 +329,8 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
     if stop_after == "storyboard": return
     sb = job.read("video/storyboard.json"); ids = [s["i"] for s in sb["shots"]]; narrated = sb.get("narrated", True)
     vin = _voice_inputs(cfg, sb)
-    cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"])
+    cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"],
+               **({"chain": video.chain_setting(cfg), "takes": cfg.get("takes"), "continues": [bool(s.get("continues")) for s in sb["shots"]]} if video.chained(cfg) else {}))      # chaining: the take settings and the grouping decide the clips
     with ThreadPoolExecutor(1) as ex:
         fv = ex.submit(job.run_stage, "voice", vin, lambda: video.voice(job, cfg, caps), [f"video/say{i}.wav" for i in ids]) if narrated else None       # a silent video has no voice stage
         try:
@@ -334,5 +338,6 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
         finally:
             if fv: fv.result()
     if stop_after in ("voice", "clips"): return
-    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {})),
+    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {}),
+                                **({"chain": video.chain_setting(cfg)} if video.chained(cfg) else {})),
                   lambda: video.assemble(job, cfg, caps), ["video/video.mp4", "video.json"])
