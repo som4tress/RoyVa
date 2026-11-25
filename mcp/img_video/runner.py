@@ -22,13 +22,14 @@ KEEP_IMAGES, KEEP_VIDEOS = 80, 12
 GRACE_S = 20                      # after a cancel the agent gets this long to tell ComfyUI to interrupt and exit before it is killed
 
 
-def engine():
-    """Which agent path makes videos: "take" (the seamless one, default) or "director" (the old slideshow-style one). ROYVA_IMGVIDEO_ENGINE, else the flag file runtime/gateway/img_video_engine, read on every call (no restart)."""
+def engine(photos=False):
+    """Which agent path makes videos: "take" (the seamless one) or "director" (the old slideshow-style one). ROYVA_IMGVIDEO_ENGINE, else the flag file runtime/gateway/img_video_engine, read on every call (no restart).
+    Nothing set: "take", except a request that carries the user's photos goes to the director (its photo handling keeps faces and identity; interim until the planners are unified)."""
     e = os.environ.get("ROYVA_IMGVIDEO_ENGINE")
     if not e:
         try: e = Path(os.environ.get("ROYVA_IMGVIDEO_ENGINE_FLAG", ROOT / "runtime" / "gateway" / "img_video_engine")).read_text().strip()
         except OSError: e = ""
-    return e if e in ("take", "director") else "take"
+    return e if e in ("take", "director") else ("director" if photos else "take")
 
 
 def agent_cmd(spec):
@@ -39,7 +40,7 @@ def agent_cmd(spec):
     for photo in spec.get("references") or []: extra += ["--reference", photo]               # photos of the main character (already checked to be the user's own, from the inbox)
     if os.environ.get("ROYVA_IMGVIDEO_CMD"):
         return json.loads(os.environ["ROYVA_IMGVIDEO_CMD"]) + [spec["query"]] + (["--video"] if spec["kind"] == "video" else []) + extra
-    if spec["kind"] == "video" and engine() == "take":            # the seamless path: one picture per take, clips chained with SVI, voice and music (the agent reads a length written in the query itself)
+    if spec["kind"] == "video" and engine(bool(spec.get("references"))) == "take":            # the seamless path: one picture per take, clips chained with SVI, voice and music (the agent reads a length written in the query itself)
         return ["/usr/bin/python3", "-m", "img_video", "take", spec["query"], "--aspect", spec.get("aspect") or "16:9", "--json"] + extra
     return (["/usr/bin/python3", "-m", "img_video", "run", spec["query"], "--aspect", spec.get("aspect", "1:1"), "--json"] + (["--count", str(spec["count"])] if spec.get("count") else [])
             + (["--video"] if spec["kind"] == "video" else []) + extra)

@@ -297,7 +297,8 @@ class RunnerEngine(unittest.TestCase):
         os.environ.pop("ROYVA_IMGVIDEO_ENGINE_FLAG", None); os.environ.pop("ROYVA_OUTBOX_DIR", None); os.environ.pop("ROYVA_IMGVIDEO_ENGINE", None)
 
     def test_a_video_uses_take_by_default_with_its_length_aspect_and_photos(self):
-        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "a couple in Paris", "aspect": "16:9", "seconds": 40, "references": ["/p/a.jpg", "/p/b.jpg"]})
+        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "take"      # photos alone now route to the director; the take path with photos is still reachable by setting the engine
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "a couple in Paris", "aspect": "16:9", "seconds": 40, "references": ["/p/a.jpg", "/p/b.jpg"]}); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
         self.assertEqual(cmd[:4], ["/usr/bin/python3", "-m", "img_video", "take"]); self.assertEqual(cmd[4], "a couple in Paris"); self.assertIn("--json", cmd); self.assertEqual(cmd[cmd.index("--seconds") + 1], "40")
         self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9"); self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "--reference"], ["/p/a.jpg", "/p/b.jpg"]); self.assertNotIn("--video", cmd)
 
@@ -315,6 +316,11 @@ class RunnerEngine(unittest.TestCase):
         os.environ["ROYVA_IMGVIDEO_ENGINE"] = "director"; a = self.runner().agent_cmd(spec); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
         self.assertEqual(a, ["/usr/bin/python3", "-m", "img_video", "run", "q", "--aspect", "9:16", "--json", "--video", "--seconds", "30"])
         (self.tmp / "no_engine_flag").write_text("director\n"); self.assertEqual(self.runner().agent_cmd(spec), a)
+
+    def test_a_video_request_with_photos_goes_to_the_director_unless_the_engine_is_set(self):
+        spec = {"job": "j", "kind": "video", "query": "q", "references": ["/p/a.jpg"]}; r = self.runner()
+        self.assertEqual(r.agent_cmd(spec)[3], "run"); self.assertIn("--reference", r.agent_cmd(spec)); self.assertEqual(r.agent_cmd({**spec, "references": []})[3], "take")
+        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "take"; self.assertEqual(r.agent_cmd(spec)[3], "take"); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
 
     def test_take_reports_its_video_as_a_path_and_the_wrapper_turns_it_into_the_usual_result(self):
         r = self.runner(); v = self.tmp / "v.mp4"; v.write_bytes(bytes(100)); r.VIDEO_DIR = self.tmp / "videos"
