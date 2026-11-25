@@ -63,6 +63,26 @@ class Director(unittest.TestCase):
         self.assertFalse(any(x.get("continues") for x in items["items"]))
 
 
+class TakeStart(unittest.TestCase):
+    CAST = [{"id": "me", "name": "Husband", "photo": True, "kind": "person"}, {"id": "leo", "name": "Leo", "photo": True, "kind": "animal"},
+            {"id": "car", "name": "the red car", "photo": True, "kind": "object"}, {"id": "harry", "name": "Harry", "photo": False}]
+
+    def test_each_photographed_subject_must_show_what_identifies_it_by_kind(self):
+        note, facing = director.take_start(self.CAST, ["me", "leo", "car", "harry"])
+        self.assertEqual(facing, [{"name": "Husband", "part": "face"}, {"name": "Leo", "part": "head and face"}, {"name": "the red car", "part": "recognisable front side"}])
+        self.assertIn("never from behind", note); self.assertNotIn("Harry", note)
+        self.assertEqual(director.take_start(self.CAST, ["harry"]), ("", []))
+
+    def test_the_picture_check_asks_about_facing_only_when_told_and_a_back_view_fails(self):
+        asked = []
+        def ask(c, png, q, max_tokens=200, json_mode=True): asked.append(q); return '{"place_ok": true, "counts": {}, "facing_ok": false}'
+        from img_video import verify
+        with mock.patch.object(verify.llm, "ask_about_image", ask):
+            ok, problems = verify.check_picture({}, b"png", {"place": "a Paris street", "facing": [{"name": "Husband", "part": "face"}]})
+            self.assertFalse(ok); self.assertIn("seen from behind", problems[0]); self.assertIn("the face of Husband", asked[0])
+            ok, _ = verify.check_picture({}, b"png", {"place": "a Paris street"}); self.assertTrue(ok); self.assertNotIn("facing_ok", asked[1])
+
+
 class Pictures(unittest.TestCase):
     def test_a_continuing_shot_copies_the_picture_before_it_and_is_not_drawn(self):
         with tempfile.TemporaryDirectory() as d:
