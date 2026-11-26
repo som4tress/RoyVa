@@ -35,6 +35,7 @@ def main(src_id, width, height, steps, label, compile_=""):
     cfg = {**cfg, "director": {**(cfg.get("director") or {}), "chain": "auto"}}
     c2, _ = takes.wan_cfg(cfg, caps, "16:9"); c2["wan"]["steps"] = int(steps); size = (int(width), int(height))
     if compile_ == "compile": c2["wan"]["torch_compile"] = True
+    if compile_.startswith("batch="): c2["wan"]["max_batch_clips"] = int(compile_.split("=")[1])           # clips per ComfyUI batch
     job = Job.create(root, {"query": f"bench {label}: clips of {src_id}", "aspect": "16:9", "video": True, "bench": True}); d = video.vdir(job)
     job.write("video/storyboard.json", dict(sb, wan=list(size))); by = {s["i"]: s for s in sb["shots"]}; log = job.log
     singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]; T = {}
