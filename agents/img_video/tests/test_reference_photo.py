@@ -103,14 +103,14 @@ def make_llm(characters, shot_chars, seen=None, appearances=None):
     return fake
 
 
-def run_direct(photo_answers, characters, shot_chars, seen=None, who=None, appearances=None):
+def run_direct(photo_answers, characters, shot_chars, seen=None, who=None, appearances=None, cfg=None):
     """Runs the director on a job with one photo per answer; returns (direction, items, job log lines)."""
     logs = []
     with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", make_llm(characters, shot_chars, seen, appearances)), mock.patch.object(llm, "ask_about_image", side_effect=list(photo_answers)):
         (Path(d) / "jobs").mkdir(); job = Job.create(Path(d) / "jobs", {"query": "q", "count": len(shot_chars), "aspect": "16:9", "video": True}); job.log = logs.append
         job.add_references([(photo(d, f"p{k}.jpg"), (who or [""] * 9)[k - 1]) for k in range(1, len(photo_answers) + 1)])
         job.write("plan.json", {"count": len(shot_chars), "needs_web": False, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
-        director.direct(job, CFG, CAPS); return job.read("direction.json"), job.read("items.json"), logs
+        director.direct(job, cfg or CFG, CAPS); return job.read("direction.json"), job.read("items.json"), logs
 
 
 class PhotoSubjectsTests(unittest.TestCase):
@@ -306,12 +306,20 @@ class DirectorFlowTests(unittest.TestCase):
 
     def test_a_couple_in_three_photos_gets_one_photo_per_picture_and_only_the_people_present(self):
         chars = [{"id": "a", "name": "Ann", "role": "r", "in": ["1.1", "2.1", "3.1"]}, {"id": "b", "name": "Bo", "role": "r", "in": ["1.2", "2.2", "3.2"]}]
-        dr, it, _ = run_direct([COUPLE] * 3, chars, [["a", "b"], ["b"], ["a", "b"], []])
+        import copy; old = copy.deepcopy(CFG); old["director"]["take_quality"] = False                                   # the old director rotates through the photos
+        dr, it, _ = run_direct([COUPLE] * 3, chars, [["a", "b"], ["b"], ["a", "b"], []], cfg=old)
         self.assertEqual([x.get("refs") for x in it["items"]], [[1], [2], [3], [1]])                                             # one reference each, rotating; the shot the model left empty got the lead (Ann, photo 1)
         p1, p2, p4 = (x["image_prompt"] for x in (it["items"][0], it["items"][1], it["items"][3]))
         self.assertTrue(p1.startswith("Ann (left in reference image 1): bearded man, white shirt. Bo (right in reference image 1): long dark hair, red dress. Only the people come from the references."))     # the fake model's outfits are not in the photos: the photos' own descriptions are used
         self.assertTrue(p2.startswith("Bo (right in reference image 1): long dark hair, red dress. Only the people") and "Ann" not in p2)       # Bo alone: photo 2 is the only reference of THIS picture (numbered per picture); Ann is not named
         self.assertTrue(p4.startswith("Ann (left in reference image 1)")); self.check_prompts(dr, it)
+
+    def test_with_take_quality_the_couple_keeps_one_photo_in_every_picture_and_the_plan_asks_for_faces(self):
+        chars = [{"id": "a", "name": "Ann", "role": "r", "in": ["1.1", "2.1", "3.1"]}, {"id": "b", "name": "Bo", "role": "r", "in": ["1.2", "2.2", "3.2"]}]; seen = []
+        dr, it, logs = run_direct([COUPLE] * 3, chars, [["a", "b"], ["b"], ["a", "b"], []], seen=seen)
+        self.assertEqual([x.get("refs") for x in it["items"]], [[1], [1], [1], [1]]); self.assertTrue(any("one photo for the cast: photo 1" in l for l in logs))
+        self.assertTrue(all(c["photos"] == [1] for c in dr["cast"] if c.get("photo")))
+        self.assertTrue(any(director.FACES_PLAN in u for s, u in seen if "before anything is drawn. First" in s))
 
     def test_three_people_one_group_photo_and_one_solo_photo(self):
         chars = [{"id": "a", "name": "Ann", "in": ["1.1"]}, {"id": "b", "name": "Bo", "in": ["1.2"]}, {"id": "c", "name": "Cy", "in": ["2.1"]}]

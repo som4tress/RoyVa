@@ -396,7 +396,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"rules\" (the facts and physical or spatial rules every picture must obey, each one short and checkable, taken from the material or from common knowledge; e.g. which way light travels, what is in front of or behind what" + KEEP_IN_VIEW + "), "
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
-                "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
+                "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
                 "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
@@ -737,6 +737,28 @@ def image_prompt(scene, cast_line=""):
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
 
 
+FACES_PLAN = ("Every shot that shows a character from the attached photos shows their faces (front or three-quarter view): no shot from behind or over the shoulder, and no close-up that leaves their faces out "
+              "(hands, feet, clothes); vary the shots by distance, place and action instead. ")       # [director] take_quality: the plan, not only the picture, keeps the photographed people recognisable (Paris benchmark: an over-the-shoulder shot drawn from behind)
+
+
+def one_photo(chars, log=None):
+    """[director] take_quality: the cast's photos are cut down to ONE main photo, the one that shows the most photographed characters (on a tie, the first the user gave), for every character it shows; a character not in it keeps
+    their own photos. The outfit text and the photo sent with every picture then come from the same photo (several photos in different clothes made the writer mix outfits, "white shirt OR grey hoodie", and each picture copied
+    whichever photo the rotation picked: its clothes, posture and backdrop)."""
+    pc = [c for c in chars if c.get("photos")]
+    if not pc: return None
+    count = {}
+    for c in pc:
+        for n in c["photos"]: count[n] = count.get(n, 0) + 1
+    main = min(count, key=lambda n: (-count[n], n))
+    for c in pc:
+        if main in c["photos"] and len(c["photos"]) > 1:
+            c["photos"] = [main]; c["in"] = [x for x in c.get("in", []) if x.startswith(f"{main}.")]
+            c["pointers"] = {main: c.get("pointers", {}).get(main, "")}; c["looks"] = {main: (c.get("looks") or {}).get(main, "")}
+    if log and len(count) > 1: log(f"  one photo for the cast: photo {main} (shows {count[main]} of {len(pc)} photographed characters)")
+    return main
+
+
 FACE_PART = {"person": "face", "animal": "head and face", "object": "recognisable front side"}      # what shows a subject's identity, by the kind of its photo
 
 
@@ -774,6 +796,7 @@ def _direct(job, cfg, caps, feed):
     p, req = job.read("plan.json"), job.state["request"]; res = job.read("research.json"); n = p["count"]; sat = pipeline.policy_text(cfg)
     an = analyze(job, cfg, caps, p, req, res, n, sat)
     mark_continues(an["shot_list"][:n], bool(req.get("video")) and video.chained(cfg), job.log)
+    if req.get("video") and video.take_quality(cfg): one_photo(an["characters"], job.log)
     focus_check(job, cfg, p, req, an, n)
     want = None
     if req.get("video"):                                                                       # background music: the request's own words (--music) win over the writer's reading; videos only

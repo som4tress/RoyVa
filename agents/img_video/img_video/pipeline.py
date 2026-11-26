@@ -183,7 +183,8 @@ def _images(job, cfg, caps, source):
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
         cur, tries = x["image_prompt"], []
         pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and bool(x.get("refs")) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
-        retries = int(pc.get("picture_check_retries", 1)) if narrow else (ver["retries"] if ver["enabled"] else 0)
+        retries = (max(int(pc.get("picture_check_retries", 1)), 2) if video.take_quality(cfg) and req.get("video") else int(pc.get("picture_check_retries", 1))) if narrow else (ver["retries"] if ver["enabled"] else 0)      # take quality: 2 redraws (the take path's measured setting)
+        drawn = []                                                                                           # (problems, png) of each checked attempt: a picture that never passes keeps the attempt with the fewest problems
         for attempt in range(1 + retries):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
             seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
@@ -194,9 +195,12 @@ def _images(job, cfg, caps, source):
                 t0 = time.time()
                 try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
                 except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); break                 # noqa: BLE001  a check that cannot run never fails or delays the job
-                tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)})
-                job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if attempt < retries else " (kept)")))
-                if ok or attempt == retries: break
+                tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)}); drawn.append((len(problems), attempt, png))
+                job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if attempt < retries else "")))
+                if ok: break
+                if attempt == retries:
+                    best = min(drawn, key=lambda t: (t[0], -t[1]))                                         # fewest problems; on a tie the later draw (as before)
+                    (job.dir / "images" / f"{i:02d}.png").write_bytes(best[2]); job.log(f"    check {i}: no draw passed; kept attempt {best[1] + 1} ({best[0]} problem(s))"); break
                 continue                                                                                     # the same words, a new seed (the seed follows the attempt number)
             if not ver["enabled"]: break
             t0 = time.time(); ok, problems = verify.check(cfg["llm"], png, cur, x["caption"]); tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)})

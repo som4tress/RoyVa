@@ -111,6 +111,20 @@ class Pictures(unittest.TestCase):
             self.assertEqual(len(drawn), 2); im = job.dir / "images"; self.assertEqual((im / "02.png").read_bytes(), (im / "01.png").read_bytes())
 
 
+class CheckRedraws(unittest.TestCase):
+    def test_take_quality_redraws_twice_and_keeps_the_draw_with_fewest_problems(self):
+        from img_video import verify
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 1, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "x", "narrated": False})
+            job.write("direction.json", {"style_line": "S"}); job.write("items.json", {"title": "T", "items": [{"topic": "a", "caption": "c", "image_prompt": "p1", "refs": [1], "expect": {"place": "Paris"}}]})
+            n = iter([b"draw1", b"draw2", b"draw3"]); answers = iter([(False, ["x", "y"]), (False, ["x"]), (False, ["x", "y"])])
+            with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "backend", return_value="qwen-image-21"), mock.patch.object(comfy, "upload", return_value="r"), \
+                 mock.patch.object(comfy, "generate_image", lambda *a, **k: (next(n), 0.1)), mock.patch.object(verify, "check_picture", lambda *a, **k: next(answers)), mock.patch.object(guard, "LOCK", Path(d) / "gpu.lock"), \
+                 mock.patch.object(Job, "reference_paths", lambda self: [Path(d) / "p.jpg"]):
+                (Path(d) / "p.jpg").write_bytes(b"jpg"); pipeline.images(job, CFG, CAPS)
+            self.assertEqual((job.dir / "images" / "01.png").read_bytes(), b"draw2")
+
+
 def clip(path, seconds_frames=81, fps=16, color="red"):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=160x96:r={fps}", "-frames:v", str(seconds_frames), "-pix_fmt", "yuv420p", str(path)], check=True)
 
