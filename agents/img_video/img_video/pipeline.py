@@ -104,8 +104,10 @@ class ListSource:
 
 class FeedSource:
     """The shots of a director that is still writing: each arrives (put) as soon as it is final, so pictures can be drawn while the next shot is being written. Messages: ("style", line), ("shot", item), ("end",), ("error", text)."""
-    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []
-    def put(self, msg): self.q.put(msg)
+    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []; self.stopped = False
+    def put(self, msg):
+        if self.stopped: raise RuntimeError("stopped: the picture stage failed")              # the director stops at its next shot instead of writing the rest for nothing
+        self.q.put(msg)
     def _take(self):
         msg = self.q.get()
         if msg[0] == "error": raise RuntimeError("the director failed: " + str(msg[1])[:300])
@@ -256,6 +258,8 @@ VIDEO_V = {"storyboard": 2, "voice": 1, "clips": 1, "video": 3}
 def run(job, cfg, caps, stop_after=None, with_video=False):
     req = job.state["request"]; llm_id = cfg["llm"]["model"]; lock = job.lock(); job.state["status"] = "running"; job.save()
     try:
+        if cfg["image"]["backend"] == "comfy" and stop_after not in ("plan", "research", "direct") and job.state["stages"].get("images", {}).get("status") != "done":
+            comfy.preflight(cfg["comfy"]["url"], cfg["comfy"])                     # fail in seconds when the 3090 cannot be reached, before minutes of research and directing
         _stages(job, cfg, caps, req, llm_id, stop_after)
         if with_video and stop_after in (None, "storyboard", "voice", "clips", "video"): _video_stages(job, cfg, caps, req, llm_id, stop_after)
         job.state["status"] = "done" if stop_after is None else f"stopped after {stop_after}"; job.save()
@@ -294,10 +298,11 @@ def _direct_and_images_streaming(job, cfg, caps, req, base, dir_in):
     with ThreadPoolExecutor(1) as ex:
         fd = ex.submit(job.run_stage, "direct", dir_in, lambda: director.direct(job, cfg, caps, feed=src.put), ["items.json", "direction.json"])
         try: render = images(job, cfg, caps, src)
-        except Exception as e: err = e                                              # noqa: BLE001
+        except Exception as e: err = e; src.stopped = True; job.log(f"  picture stage failed ({str(e)[:120]}): stopping the director")       # noqa: BLE001  fail fast: the director stops at its next shot
         try: fd.result()                                                            # the director's own error wins over the picture stage's
         except Exception:
-            job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": "the director failed"}; job.save(); raise
+            if err is None:
+                job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": "the director failed"}; job.save(); raise
     if err:
         job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": str(err)[:300]}; job.state["status"] = "failed"; job.save(); raise err
     it = job.read("items.json"); fp = fingerprint(_images_inputs(base, cfg, req, it, job.read("direction.json")["style_line"], caps, job))       # the same fingerprint the sequential path computes, so a resume reuses the pictures
