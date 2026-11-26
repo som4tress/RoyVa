@@ -61,13 +61,7 @@ def budget(caps, genders):
     return video.narration_budget(caps, genders, tempo_only=True)
 
 
-def _cut(text, n):
-    """A line over the budget is cut at the last clause end (; , . :) that keeps most of it, else at the last word."""
-    t = " ".join(str(text).split())
-    if len(t) <= n: return t
-    head = t[:n]; k = max(head.rfind(c) for c in ";,.:")
-    if k >= int(n * 0.3): return head[:k].rstrip(" ,;:")
-    return (head.rsplit(" ", 1)[0] or head).rstrip(" ,;:")
+_cut = guard.cut_clause
 
 
 def normalize(raw, seconds, caps, has_refs, fallback=None):

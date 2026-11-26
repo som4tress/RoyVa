@@ -52,7 +52,7 @@ class InTheDirector(unittest.TestCase):
         default = self.budgets([], lambda d: OLD)
         female = self.budgets([{"id": "ana", "label": "Ana", "gender": "female"}], cfg_with_refs)
         both = self.budgets(TWO_NARRATORS, cfg_with_refs)
-        self.assertEqual(default, video.narration_budget(CAPS)); self.assertEqual(female, video.narration_budget(CAPS, ["female"], tempo_only=True)); self.assertEqual(both, video.narration_budget(CAPS, ["male", "female"], tempo_only=True)); self.assertLess(female, default)       # the default config (take quality): clips are never slowed, so only the voice speed-up gives room
+        self.assertEqual(default, video.narration_budget(CAPS)); self.assertEqual(female, video.narration_budget(CAPS, ["female"], stitched=True)); self.assertEqual(both, video.narration_budget(CAPS, ["male", "female"], stitched=True)); self.assertLess(female, default)       # the default config (take quality): clips are never slowed, so only the voice speed-up gives room
 
 
 if __name__ == "__main__":

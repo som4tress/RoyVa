@@ -270,7 +270,7 @@ def run(job, cfg, caps, stop_after=None, with_video=False):
 
 
 def _direct_inputs(base, job, cfg, caps, req, pl):
-    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, tempo_only=bool(req.get("video")) and video.take_quality(cfg)),
+    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, stitched=bool(req.get("video")) and video.take_quality(cfg)),
                 cap=cfg["limits"]["image_prompt_chars"], image_text=cfg["policy"].get("image_text", ""), director=cfg.get("director", {}))
 
 

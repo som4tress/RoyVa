@@ -21,6 +21,15 @@ def cut(v, n):
     return t.rstrip(" ,;:-") or v[:n]
 
 
+def cut_clause(text, n):
+    """Text cut to at most n characters at the last clause end (; , . :) that keeps most of it, else at the last word (a spoken line over its budget)."""
+    t = " ".join(str(text).split())
+    if len(t) <= n: return t
+    head = t[:n]; k = max(head.rfind(c) for c in ";,.:")
+    if k >= int(n * 0.3): return head[:k].rstrip(" ,;:")
+    return (head.rsplit(" ", 1)[0] or head).rstrip(" ,;:")
+
+
 def fit_prompt(cfg, text, cap=None, log=None):
     """A picture description of any length -> one of at most `cap` characters. The local writer rewrites it (up to 3 rounds, more freedom each time); if that does not get it under the cap, or the writer is
     down, it is cut at a word boundary. Never raises. Returns {"prompt", "original_chars", "chars", "method": none | rewrite | trim}."""

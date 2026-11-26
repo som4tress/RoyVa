@@ -12,7 +12,7 @@ import time
 
 from . import comfy, llm, music, research, video, voices
 from . import progress
-from .guard import cut as _cut
+from .guard import cut as _cut, cut_clause
 from . import compose
 
 SCENE = ("subject", "setting", "colors")      # subject: who/what + action (+ positions and facing when they matter); setting: where + framing; colors: key colors + light
@@ -464,7 +464,7 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, tq=False, prev_about=None):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
@@ -474,19 +474,23 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if scene_cap and len(image_prompt(sc)) > scene_cap: return f"the scene is too long: the compiled picture description is {len(image_prompt(sc))} characters, the limit is {scene_cap}; rewrite every field as one short phrase"
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
-        if narration and (not _s(o, "narration") or len(o["narration"]) > int(budget * SLACK)): return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
+        if narration and not _s(o, "narration"): return f"narration needed, at most {budget} characters"
+        if narration and len(o["narration"]) > int(budget * SLACK) and not (tq and "long" in asked):           # take quality: asked once, then the line is cut at a clause (shots()) instead of failing the job
+            asked.add("long"); return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
         if narration and speakers and prev_speakers and len(prev_speakers) >= 2 and prev_speakers[-1] == prev_speakers[-2] == o.get("speaker") and "run" not in asked:       # the narrators trade lines: no third line in a row for one of them (asked once)
             asked.add("run"); return f"the narrators trade lines: {o['speaker']} already spoke the last two lines, so give this one to another narrator (and write it for them)"
         if narration and about:                                            # the line must name what it is about, so that someone who has seen nothing else can follow it
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
-            if ab and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
+            same = tq and bool(ab) and ab == compose.words(prev_about or "")                     # take quality: the subject is named when it changes, not in every line
+            if ab and not same and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
         if narration and prev_lines and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
             mine = set(re.findall(r"[a-z0-9]+", o["narration"].lower()))
             for j, old in enumerate(prev_lines, 1):
                 theirs = set(re.findall(r"[a-z0-9]+", str(old).lower()))
-                if mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75: asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
+                if tq: mine2, theirs2 = {w for w in mine if len(w) > 3}, {w for w in theirs if len(w) > 3}            # take quality: content words, and a line that mostly restates one is a repeat
+                if tq and len(mine2) >= 3 and len(theirs2) >= 3 and len(mine2 & theirs2) / min(len(mine2), len(theirs2)) >= .6 or (mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75): asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
         pre = re.match(r"^\s*([A-Za-z][\w ]{0,24}):\s", o.get("narration") or "") if narration and speakers else None
         if pre and "label" not in asked and any(compose.words(pre.group(1)) and compose.words(pre.group(1)) <= compose.words(sp.replace("_", " ")) for sp in speakers):
             asked.add("label"); return f"the narration is only the words to be spoken: no speaker label like \"{pre.group(1)}:\" (the speaker is a separate field)"
@@ -661,7 +665,7 @@ def mentioned(cast, ids, text):
 def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=None):
     max_refs = int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2))
     chain_on = bool(req.get("video")) and video.take_quality(cfg)          # the take improvements (natural pace, faces first, no slow-down budget), with or without chaining
-    budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], tempo_only=chain_on); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
+    budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], stitched=chain_on); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators] if len(narrators) >= 2 else []; emotions = list((cfg.get("emotions") or {}))
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
@@ -697,7 +701,10 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
                 + (NARRATION_CLEAR if narrated and chain_on else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None))
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, tq=chain_on, prev_about=(out[-1].get("about") if out else None)))
+            if chain_on and narrated and isinstance(o.get("narration"), str) and len(o["narration"]) > int(budget * SLACK):
+                if log: log(f"  shot {k}: line of {len(o['narration'])} characters cut at a clause to {int(budget * SLACK)}")
+                o["narration"] = cut_clause(o["narration"], int(budget * SLACK))                     # never fail the job over one long line
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
             ids = ids + extra
@@ -740,15 +747,15 @@ def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k
 
 NARRATION_CLEAR = ("This shot's line is heard right after the lines above: write ONE complete sentence that makes sense on its own when heard, not a fragment or a headline; "
                    "name the people and things it is about (for example the person's name, the company, the place) instead of he, she, it, they or this, unless the line just before named them; "
-                   "and let it follow on from the line before, so the whole voice-over tells one connected story or explanation. ")      # [director] take_quality, owner 2026-11-26: lines were fragments with unclear he/it/they
+                   "let it follow on from the line before, so the whole voice-over tells one connected story or explanation; and say something new: never restate a fact or idea a line above already said. ")      # [director] take_quality, owner 2026-11-26: lines were fragments with unclear he/it/they
 
 
 REALISM_DEFAULT = ("; photographic realism, real-looking people and places, unless the request itself asks for another look (animated, cartoon, anime, illustration, painting, 3D render, "
                    "pixel art, claymation and the like); a tone such as dark, dramatic or light-hearted is lighting and mood, not a reason to leave realism")      # [director] take_quality, owner 2026-11-26: realistic unless asked otherwise
 
 
-VOICE_IN_CHARACTER = ("; but write \"<character name>, in the first person\" when a named character leads the story and acts it out on screen (a detective investigating, an explorer on a quest, a host or "
-                      "reporter presenting): the lines are then that character speaking in their own manner and voice")      # [director] take_quality: a story led by Sherlock was told as flat fact narration by a neutral narrator
+VOICE_IN_CHARACTER = ("; but write \"<character name>, in the first person\" when a named or described character leads the piece and acts or explains on screen (a detective investigating, an explorer on a quest, a host, "
+                      "reporter, guide, historian, teacher or expert presenting or explaining): the lines are then that character speaking in their own manner and voice")      # [director] take_quality: a story led by Sherlock was told as flat fact narration by a neutral narrator
 
 
 FACES_PLAN = ("Every shot that shows a character from the attached photos shows their faces (front or three-quarter view): no shot from behind or over the shoulder, and no close-up that leaves their faces out "

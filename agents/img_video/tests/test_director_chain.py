@@ -148,6 +148,20 @@ class PipelinedChecks(unittest.TestCase):
             self.assertEqual([t["ok"] for t in job.read("verify.json")["1"]], [False, True])
 
 
+class Stitching(unittest.TestCase):
+    def test_each_single_clip_plays_as_long_as_its_line_and_the_lines_follow_without_pauses(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 3, "aspect": "16:9", "video": True}); vd = video.vdir(job)
+            for i, c in ((1, "red"), (2, "green"), (3, "blue")): clip(vd / f"clip{i}.mp4", color=c)
+            wav(vd / "say1.wav", 3.0); wav(vd / "say2.wav", 2.5); wav(vd / "say3.wav", 3.5)
+            job.write("video/takes.json", {"groups": [[1], [2], [3]], "skip": 0})
+            job.write("video/storyboard.json", {"title": "T", "narrated": True, "out": [320, 192], "shots": [{"i": 1, "narration": "a"}, {"i": 2, "narration": "b"}, {"i": 3, "narration": "c"}]})
+            video.assemble(job, CFG, CAPS); r = job.read("video.json")
+            lead, gap, xf = CAPS["padding"]["lead_seconds"], video.STITCH_GAP, CAPS["padding"]["crossfade_seconds"]
+            want = (lead + 3.0 + gap + xf) + (2.5 + gap + xf) + (3.5 + gap) - 2 * xf          # every shot as long as its line (+ the crossfade it hands over), not 3 x 5.06 s
+            self.assertAlmostEqual(r["seconds"], want, delta=0.35); self.assertLess(r["seconds"], 3 * 81 / 16 - 1); self.assertEqual(r["cut_lines"], [])
+
+
 def clip(path, seconds_frames=81, fps=16, color="red"):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=160x96:r={fps}", "-frames:v", str(seconds_frames), "-pix_fmt", "yuv420p", str(path)], check=True)
 
@@ -182,7 +196,7 @@ class Assembly(unittest.TestCase):
             job.write("video/takes.json", {"groups": [[1, 2], [3]], "skip": 5})
             job.write("video/storyboard.json", {"title": "T", "narrated": True, "out": [320, 192], "shots": [{"i": 1, "narration": "a"}, {"i": 2, "narration": ""}, {"i": 3, "narration": "c"}]})
             video.assemble(job, on(), CAPS); r = job.read("video.json")
-            v, xf = CAPS["video"], CAPS["padding"]["crossfade_seconds"]; want = (81 + 76) / 16 + 81 / 16 - xf
+            v, xf = CAPS["video"], CAPS["padding"]["crossfade_seconds"]; want = (81 + 76) / 16 + (2.0 + video.STITCH_GAP) - xf        # shot 3 (one clip with a 2 s line) is stitched to its line
             self.assertAlmostEqual(r["seconds"], want, delta=0.3); self.assertEqual(r["takes"], [[1, 2], [3]]); self.assertTrue(r["chained"]); self.assertEqual(r["cut_lines"], [])
             streams = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", r["path"]]).decode().split()
             self.assertEqual(sorted(streams), ["audio", "video"])
