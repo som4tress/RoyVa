@@ -8,6 +8,9 @@ from unittest import mock
 from img_video import config, director, llm, video
 from img_video.jobs import Job
 from test_director_cast import CAPS, CFG, SCENE, ONE, make_fake
+import copy as _copy
+OLD = _copy.deepcopy(CFG); OLD.setdefault("director", {})["take_quality"] = False      # these tests pin the old director ([director] take_quality off)
+
 from test_narrators import TWO_NARRATORS, cfg_with_refs
 
 
@@ -46,10 +49,10 @@ class InTheDirector(unittest.TestCase):
         return int(re.search(r"at most (\d+) characters", seen[0]).group(1))
 
     def test_the_shot_prompt_carries_the_budget_of_the_voice(self):
-        default = self.budgets([], lambda d: CFG)
+        default = self.budgets([], lambda d: OLD)
         female = self.budgets([{"id": "ana", "label": "Ana", "gender": "female"}], cfg_with_refs)
         both = self.budgets(TWO_NARRATORS, cfg_with_refs)
-        self.assertEqual(default, video.narration_budget(CAPS)); self.assertEqual(female, video.narration_budget(CAPS, ["female"])); self.assertEqual(both, video.narration_budget(CAPS, ["male", "female"])); self.assertLess(female, default)
+        self.assertEqual(default, video.narration_budget(CAPS)); self.assertEqual(female, video.narration_budget(CAPS, ["female"], tempo_only=True)); self.assertEqual(both, video.narration_budget(CAPS, ["male", "female"], tempo_only=True)); self.assertLess(female, default)       # the default config (take quality): clips are never slowed, so only the voice speed-up gives room
 
 
 if __name__ == "__main__":

@@ -234,7 +234,7 @@ def run(job, cfg, caps, stop_after=None, with_video=False):
 
 
 def _direct_inputs(base, job, cfg, caps, req, pl):
-    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, tempo_only=bool(req.get("video")) and video.chained(cfg)),
+    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, tempo_only=bool(req.get("video")) and video.take_quality(cfg)),
                 cap=cfg["limits"]["image_prompt_chars"], image_text=cfg["policy"].get("image_text", ""), director=cfg.get("director", {}))
 
 
@@ -330,7 +330,7 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
     sb = job.read("video/storyboard.json"); ids = [s["i"] for s in sb["shots"]]; narrated = sb.get("narrated", True)
     vin = _voice_inputs(cfg, sb)
     cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"],
-               **({"chain": video.chain_setting(cfg), "takes": cfg.get("takes"), "continues": [bool(s.get("continues")) for s in sb["shots"]]} if video.chained(cfg) else {}))      # chaining: the take settings and the grouping decide the clips
+               **({"chain": video.chain_setting(cfg), "takes": cfg.get("takes"), "continues": [bool(s.get("continues")) for s in sb["shots"]]} if video.take_quality(cfg) else {}))      # chaining: the take settings and the grouping decide the clips
     with ThreadPoolExecutor(1) as ex:
         fv = ex.submit(job.run_stage, "voice", vin, lambda: video.voice(job, cfg, caps), [f"video/say{i}.wav" for i in ids]) if narrated else None       # a silent video has no voice stage
         try:
@@ -339,5 +339,5 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
             if fv: fv.result()
     if stop_after in ("voice", "clips"): return
     job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {}),
-                                **({"chain": video.chain_setting(cfg)} if video.chained(cfg) else {})),
+                                **({"chain": video.chain_setting(cfg), "take_quality": True} if video.take_quality(cfg) else {})),
                   lambda: video.assemble(job, cfg, caps), ["video/video.mp4", "video.json"])

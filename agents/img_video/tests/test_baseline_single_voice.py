@@ -8,6 +8,9 @@ from unittest import mock
 from img_video import config, director, llm, video
 from img_video.jobs import Job
 from test_director_cast import CAPS, CFG, ONE, make_fake
+import copy as _copy
+OLD = _copy.deepcopy(CFG); OLD.setdefault("director", {})["take_quality"] = False      # these tests pin the old director ([director] take_quality off)
+
 
 H = lambda s: hashlib.sha256(s.encode()).hexdigest()[:16]
 SHOT_KEYS = ["caption", "cast_line", "characters", "dropped", "fit", "motion", "narration", "prompt", "purpose", "rules_applied", "scene", "secs", "style", "topic"]
@@ -19,7 +22,7 @@ def run(video_on, narrated):
     with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", make_fake(ONE, [["harry"]], seen)):
         job = Job.create(d, {"query": "q", "count": 1, "aspect": "16:9", "video": video_on})
         job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "mysterious", "narrated": narrated}); job.write("research.json", [])
-        director.direct(job, CFG, CAPS)
+        director.direct(job, OLD, CAPS)
         dr = job.read("direction.json")
     an = [u for s, u in seen if "before anything is drawn. First" in s][0]; shot = [u for s, u in seen if "ONE shot" in s][0]
     return an, shot, dr
@@ -52,7 +55,7 @@ class StoryboardAndVoice(unittest.TestCase):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True})
             job.write("plan.json", {"narrated": True}); job.write("result.json", {"title": "T", "images": [{"path": "a.png", "topic": "t1"}, {"path": "b.png", "topic": "t2"}]})
             job.write("direction.json", {"shots": [{"motion": "m1", "narration": "n1"}, {"motion": "m2", "narration": "n2"}]})
-            video.storyboard(job, CFG, CAPS); sb = job.read("video/storyboard.json")
+            video.storyboard(job, OLD, CAPS); sb = job.read("video/storyboard.json")
         self.assertEqual(sorted(sb), ["clip_seconds", "narrated", "narration_char_budget", "out", "shots", "title", "wan"])
         self.assertEqual(sb["shots"][0], {"i": 1, "image": "a.png", "topic": "t1", "motion": "m1", "narration": "n1"})
 

@@ -26,6 +26,12 @@ def chain_setting(cfg):
 def chained(cfg): return chain_setting(cfg) != "off"
 
 
+def take_quality(cfg):
+    """[director] take_quality (default on): what chaining brought, without the chaining. The writer asks for natural real-time pace with everyone kept in frame, the first picture of every take (every shot when nothing
+    is chained) shows each photographed subject's face, the clips use the [takes] size/steps/LoRAs/pace, and no clip is slowed down (lines get the voice speed-up only). Always on when chain is on."""
+    return chained(cfg) or bool((cfg.get("director") or {}).get("take_quality", True))
+
+
 def take_groups(flags):
     """[[shot numbers]] (1-based): a shot whose flag is set continues the take before it, up to MAX_TAKE shots per take."""
     groups = []
@@ -37,7 +43,7 @@ def take_groups(flags):
 
 def wan_settings(cfg, caps, aspect, size):
     """(config, clip size) for the director's clips: its own [wan] values, or with chaining on the [takes] ones (832x480, 4 steps, the 1022 LoRAs, the high-noise strength)."""
-    if not chained(cfg): return cfg, tuple(size)
+    if not take_quality(cfg): return cfg, tuple(size)
     from . import takes
     return takes.wan_cfg(cfg, caps, aspect)
 
@@ -112,7 +118,7 @@ def storyboard(job, cfg, caps):
         track = music.make(cfg, dr["music"]["mood"], dr["music"].get("lyrics", ""), secs, vdir(job), job.log, fallback=lambda mood: music.choose(cfg, {"mood": mood}))
         if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", dr["music"]["mood"]), "source": track.get("source", "generated" if track.get("generated") else ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
         else: job.log("  music: no song and no track of the library fits the mood; the video has no music")
-    job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], tempo_only=chained(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
+    job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], tempo_only=take_quality(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
         **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
         "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
@@ -130,7 +136,7 @@ def clips(job, cfg, caps):
 
 def _clips(job, cfg, caps):
     sb = job.read("video/storyboard.json"); d = vdir(job)
-    if chained(cfg): return _chained_clips(job, cfg, caps, sb, d)
+    if take_quality(cfg): return _chained_clips(job, cfg, caps, sb, d)          # with nothing chained: every shot a single clip, all in one batch, at the take settings
     T = wan.animate(cfg, caps, [{"i": s["i"], "image": s["image"], "motion": s["motion"]} for s in sb["shots"]], tuple(sb["wan"]), job.id[-14:].replace("-", ""), lambda i: d / f"clip{i}.mp4", job.log)
     job.write("video/clips_timing.json", T); job.log("  clips: " + ", ".join(f"{k} {v}s" for k, v in T.items()))
 
@@ -139,7 +145,7 @@ def _chained_clips(job, cfg, caps, sb, d):
     """Shots that continue the one before form a take: its clips are chained from the take's first picture (SVI, else last-frame), so the take has no cut. A take of one shot is a plain clip, all of them in one batch.
     Writes clip{i}.mp4 for every shot and video/takes.json ({"groups", "skip"}: the frames at the start of a chained clip that replay the previous clip's end)."""
     from . import takes
-    by = {s["i"]: s for s in sb["shots"]}; groups = take_groups([s.get("continues") for s in sb["shots"]]); aspect = job.state["request"]["aspect"]
+    by = {s["i"]: s for s in sb["shots"]}; groups = take_groups([bool(s.get("continues")) and chained(cfg) for s in sb["shots"]]); aspect = job.state["request"]["aspect"]
     c2, size = wan_settings(cfg, caps, aspect, sb["wan"]); tag = job.id[-12:].replace("-", ""); T = {}; skip = 0
     singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]
     job.log(f"  takes: {len(groups)} ({len(multi)} chained: " + ", ".join(f"shots {g[0]}-{g[-1]}" for g in multi) + ")" if multi else f"  takes: {len(groups)}, none chained")
@@ -181,7 +187,7 @@ def mix_music(video_path, music_path, out_path, narrated, level_lufs, duck=True)
 
 def assemble(job, cfg, caps):
     sb = job.read("video/storyboard.json"); d = vdir(job); v, pad = caps["video"], caps["padding"]; ow, oh = sb["out"]; lead = int(pad["lead_seconds"] * 1000); report = []
-    if chained(cfg) and (d / "takes.json").is_file(): return _assemble_takes(job, cfg, caps, sb, d)
+    if take_quality(cfg) and (d / "takes.json").is_file(): return _assemble_takes(job, cfg, caps, sb, d)
 
     narrated = sb.get("narrated", True)
 

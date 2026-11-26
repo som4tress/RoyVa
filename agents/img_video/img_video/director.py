@@ -596,7 +596,7 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
              "\"caption\" (one line in the requested tone, under 160 characters, no hashtags)")
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
 SHOT_MOTION_NATURAL = (", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, physically plausible, at natural real-time speed with the pace named (a normal walk, a brisk walk, a run); "
-                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
+                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; the camera keeps every character in frame (no tilt or pan away from them); no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
 CONTINUES_FIELD = (", \"continues\": true when this shot is the same continuous moment as the shot before it: the same characters in the same place and the same action simply going on, seen by the camera at the same distance and angle with everyone staying in frame (a walk that goes on, a talk that goes on); "
                    "false for the first shot and whenever the place, the people, the action, the camera angle or the shot size changes (a close-up, an over-the-shoulder view, a tilt to the sky is a new shot)")         # asked only for a video with [director] chain on
 CONTINUES_SHOT = ("This shot continues the previous shot without a cut: the video keeps the previous shot's picture and only moves on, so keep the same place and the same people in the same places, and write in motion how the same action goes on; "
@@ -657,7 +657,7 @@ def mentioned(cast, ids, text):
 
 def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=None):
     max_refs = int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2))
-    chain_on = bool(req.get("video")) and video.chained(cfg)
+    chain_on = bool(req.get("video")) and video.take_quality(cfg)          # the take improvements (natural pace, faces first, no slow-down budget), with or without chaining
     budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], tempo_only=chain_on); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators] if len(narrators) >= 2 else []; emotions = list((cfg.get("emotions") or {}))
@@ -743,7 +743,7 @@ def take_start(cast, ids):
     subs = [c for c in cast if c["id"] in ids and c.get("photo")]
     if not subs: return "", []
     facing = [{"name": c["name"], "part": FACE_PART.get(c.get("kind", "person"), "face")} for c in subs]; parts = " and ".join(dict.fromkeys(f["part"] for f in facing))
-    return (f"This picture starts a continuous take that every following clip is anchored to: show {' and '.join(c['name'] for c in subs)} with their {parts} toward the camera (front or three-quarter view), never from behind; "
+    return (f"The video's clip starts from this picture and keeps to it: show {' and '.join(c['name'] for c in subs)} with their {parts} toward the camera (front or three-quarter view), never from behind; "
             "walking away or turning can come later in the motion. "), facing
 
 

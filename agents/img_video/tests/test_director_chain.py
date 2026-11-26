@@ -35,7 +35,9 @@ class Switch(unittest.TestCase):
 
     def test_a_chained_clip_gets_the_take_settings(self):
         c, size = video.wan_settings(on(), CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"])); self.assertEqual(c["wan"]["lora_hi"], CFG["takes"]["lora_hi"])
-        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, (576, 320)); self.assertIs(c, CFG)
+        old = copy.deepcopy(CFG); old["director"]["take_quality"] = False
+        c, size = video.wan_settings(old, CAPS, "16:9", (576, 320)); self.assertEqual(size, (576, 320)); self.assertIs(c, old)
+        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))       # default: take quality without chaining
 
 
 class Director(unittest.TestCase):
@@ -57,10 +59,24 @@ class Director(unittest.TestCase):
         self.assertEqual([director.CONTINUES_SHOT in u for u in shots], [False, True, False])
         self.assertEqual([bool(x.get("continues")) for x in items["items"]], [False, True, False])
 
-    def test_with_chaining_off_nothing_is_asked_or_marked(self):
-        items, seen = self.run_direct(CFG, [False, True, False])
+    def test_with_chaining_off_nothing_is_chained_but_the_take_wording_stays_and_the_old_director_has_neither(self):
+        items, seen = self.run_direct(CFG, [False, True, False]); shots = [u for s, u in seen if "ONE shot" in s]
+        self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u for s, u in seen)); self.assertFalse(any(x.get("continues") for x in items["items"]))
+        self.assertTrue(all(director.SHOT_MOTION_NATURAL in u for u in shots))
+        old = copy.deepcopy(CFG); old["director"]["take_quality"] = False; items, seen = self.run_direct(old, [False, True, False])
         self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u or director.SHOT_MOTION_NATURAL in u for s, u in seen))
-        self.assertFalse(any(x.get("continues") for x in items["items"]))
+
+
+class TakeQualityWithoutChaining(unittest.TestCase):
+    def test_every_shot_is_a_single_clip_at_the_take_settings_and_the_video_is_never_slowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); vd = video.vdir(job)
+            job.write("video/storyboard.json", {"wan": [576, 320], "shots": [{"i": 1, "image": "a.png", "motion": "m1"}, {"i": 2, "image": "b.png", "motion": "m2", "continues": True}]})
+            batched = []
+            def animate(c, caps, shots, size, tag, out_for, log): batched.append(([s["i"] for s in shots], size)); [Path(out_for(s["i"])).write_bytes(b"v") for s in shots]; return {"total": 1}
+            with mock.patch.object(wan, "animate", animate): video._clips(job, CFG, CAPS)          # chain off: a stray flag chains nothing
+            self.assertEqual(batched, [([1, 2], (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))]); self.assertEqual(job.read("video/takes.json"), {"groups": [[1], [2]], "skip": 0})
+        self.assertTrue(video.take_quality(CFG)); self.assertFalse(video.chained(CFG))
 
 
 class TakeStart(unittest.TestCase):
