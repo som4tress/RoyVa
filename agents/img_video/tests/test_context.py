@@ -95,6 +95,10 @@ class Gate(unittest.TestCase):
             dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]})
             self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
 
+    def test_with_take_quality_the_subject_is_named_only_when_it_changes(self):
+        dr, calls, _ = run("explainer", needs_web=True, lines={1: [("Eiffel Tower construction", "The Eiffel Tower took two years to build.")], 2: [("Eiffel Tower height", "Its height made it the tallest building for forty years.")]})
+        self.assertEqual(calls, [1, 2])                                                          # the second line was accepted without naming the tower again
+
     def test_a_story_without_researched_material_is_untouched(self):
         dr, _, prompts = run("story", needs_web=False, lines={1: [(None, "They did it.")], 2: [(None, "Then they left.")]})
         self.assertTrue(all('"about"' not in p for p in prompts)); self.assertTrue(all("about" not in s for s in dr["shots"]))
