@@ -49,7 +49,7 @@ class Check(unittest.TestCase):
 DEFAULT_LINES = ["Things happened.", "Another matter arose later.", "Finally a closing thought arrived.", "Nobody expected the ending."]      # distinct: a repeated line is asked about once
 
 
-def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False):
+def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False, cfg=None):
     """Runs the director; the writer answers each shot with the next of `lines` (a list of (about, narration) tries per shot) and is sent back by the check. Returns (direction, number of writer calls, prompts)."""
     seen = []; base = make_fake(ONE, [["harry"]] * shots, seen); calls = []
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
@@ -66,7 +66,7 @@ def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False
     with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
         job = Job.create(d, {"query": "q", "count": shots, "aspect": "16:9", "video": video_on})
         job.write("plan.json", {"count": shots, "needs_web": needs_web, "research_questions": [], "tone": "t", "narrated": narrated}); job.write("research.json", [])
-        director.direct(job, CFG, CAPS); return job.read("direction.json"), calls, [u for s, u in seen if "ONE shot" in s]       # only the shot prompts
+        director.direct(job, cfg or CFG, CAPS); return job.read("direction.json"), calls, [u for s, u in seen if "ONE shot" in s]       # only the shot prompts
 
 
 class Flow(unittest.TestCase):
@@ -83,7 +83,15 @@ class Flow(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     def test_a_piece_built_from_researched_material_names_its_subject_whatever_kind_the_writer_calls_it(self):
+        import copy; old = copy.deepcopy(CFG); old["director"]["take_quality"] = False          # the old director: every researched piece names its subject
         for kind in ("story", "mood", "explainer"):
+            dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]}, cfg=old)
+            self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
+
+    def test_with_take_quality_a_researched_story_tells_its_story_and_explainers_still_name_their_subject(self):
+        dr, _, prompts = run("story", needs_web=True, lines={1: [(None, "The game is afoot.")], 2: [(None, "And the trail leads east.")]})
+        self.assertTrue(all('"about"' not in p for p in prompts))
+        for kind in ("mood", "explainer"):
             dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]})
             self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
 

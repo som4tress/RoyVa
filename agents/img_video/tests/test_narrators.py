@@ -117,7 +117,7 @@ class DirectorWithNarrators(unittest.TestCase):
             job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "mysterious", "narrated": True}); job.write("research.json", [])
             director.direct(job, CFG, CAPS)
         an = [u for s, u in seen if "before anything is drawn. First" in s][0]
-        self.assertIn(director.NARRATORS_CLAUSE, an); self.assertEqual(H(an.replace(director.NARRATORS_CLAUSE, "").replace(director.MUSIC_CLAUSE, "").replace(director.KEEP_IN_VIEW, "")), OLD_NARRATED_ANALYZE_HASH)
+        self.assertIn(director.NARRATORS_CLAUSE, an); self.assertEqual(H(an.replace(director.NARRATORS_CLAUSE, "").replace(director.MUSIC_CLAUSE, "").replace(director.KEEP_IN_VIEW, "").replace(director.VOICE_IN_CHARACTER, "")), OLD_NARRATED_ANALYZE_HASH)
 
     def test_no_narrators_keeps_the_old_shape(self):
         for raw in ([], None):

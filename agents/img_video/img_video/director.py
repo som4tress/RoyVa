@@ -397,7 +397,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
                 "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
-                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
+                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\"" + (VOICE_IN_CHARACTER if req.get("video") and video.take_quality(cfg) else "") + ")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
             if known and not any(c["origin"] == "photo" for c in an["characters"]): job.log("  photos NOT USED: the director could not tie any character to the people in them")
@@ -665,7 +665,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators] if len(narrators) >= 2 else []; emotions = list((cfg.get("emotions") or {}))
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
-    about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or bool(p.get("needs_web")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
+    about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or (bool(p.get("needs_web")) and not (is_video and video.take_quality(cfg) and an.get("kind") == "story")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
     fmt = shot_format(is_video, narrated, speakers, emotions, views_on, about_on, natural=chain_on)
     names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
@@ -735,6 +735,10 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
+
+
+VOICE_IN_CHARACTER = ("; but write \"<character name>, in the first person\" when a named character leads the story and acts it out on screen (a detective investigating, an explorer on a quest, a host or "
+                      "reporter presenting): the lines are then that character speaking in their own manner and voice")      # [director] take_quality: a story led by Sherlock was told as flat fact narration by a neutral narrator
 
 
 FACES_PLAN = ("Every shot that shows a character from the attached photos shows their faces (front or three-quarter view): no shot from behind or over the shoulder, and no close-up that leaves their faces out "
