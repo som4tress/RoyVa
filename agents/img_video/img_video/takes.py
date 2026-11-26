@@ -119,7 +119,10 @@ def wan_cfg(cfg, caps, aspect="16:9"):
     for k in ("lora_hi", "lora_lo"):
         if t.get(k): c["wan"][k] = t[k]
     if t.get("hi_lora_strength"): c["wan"]["lora_hi_strength"] = float(t["hi_lora_strength"])
-    size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
+    sizes = t.get("wan_sizes") or {}
+    if aspect in sizes: size = tuple(int(x) for x in sizes[aspect])                                   # the clip size for this aspect ratio
+    elif t.get("wan_width") and t.get("wan_height"): size = (int(t["wan_width"]), int(t["wan_height"]))         # the old single (landscape) size
+    else: size = tuple(caps["video"]["sizes"][aspect]["wan"])
     return c, size
 
 

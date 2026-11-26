@@ -34,10 +34,10 @@ class Switch(unittest.TestCase):
         sl = [{"characters": []}, {"characters": [], "continues": True}]; director.mark_continues(sl, False); self.assertNotIn("continues", sl[1])
 
     def test_a_chained_clip_gets_the_take_settings(self):
-        c, size = video.wan_settings(on(), CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"])); self.assertEqual(c["wan"]["lora_hi"], CFG["takes"]["lora_hi"])
+        c, size = video.wan_settings(on(), CAPS, "16:9", (576, 320)); self.assertEqual(size, tuple(CFG["takes"]["wan_sizes"]["16:9"])); self.assertEqual(c["wan"]["lora_hi"], CFG["takes"]["lora_hi"])
         old = copy.deepcopy(CFG); old["director"]["take_quality"] = False
         c, size = video.wan_settings(old, CAPS, "16:9", (576, 320)); self.assertEqual(size, (576, 320)); self.assertIs(c, old)
-        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))       # default: take quality without chaining
+        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, tuple(CFG["takes"]["wan_sizes"]["16:9"]))       # default: take quality without chaining
 
 
 class Director(unittest.TestCase):
@@ -67,6 +67,12 @@ class Director(unittest.TestCase):
         self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u or director.SHOT_MOTION_NATURAL in u or director.COLORS_NOT_CLOTHES[1] in u for s, u in seen))
 
 
+class ClipSizePerAspect(unittest.TestCase):
+    def test_each_aspect_ratio_gets_its_own_clip_size(self):
+        self.assertEqual(video.wan_settings(CFG, CAPS, "16:9", (576, 320))[1], (704, 400)); self.assertEqual(video.wan_settings(CFG, CAPS, "9:16", (320, 576))[1], (400, 704))
+        self.assertEqual(video.wan_settings(CFG, CAPS, "1:1", (432, 432))[1], (528, 528))
+
+
 class TakeQualityWithoutChaining(unittest.TestCase):
     def test_every_shot_is_a_single_clip_at_the_take_settings_and_the_video_is_never_slowed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -75,7 +81,7 @@ class TakeQualityWithoutChaining(unittest.TestCase):
             batched = []
             def animate(c, caps, shots, size, tag, out_for, log): batched.append(([s["i"] for s in shots], size)); [Path(out_for(s["i"])).write_bytes(b"v") for s in shots]; return {"total": 1}
             with mock.patch.object(wan, "animate", animate): video._clips(job, CFG, CAPS)          # chain off: a stray flag chains nothing
-            self.assertEqual(batched, [([1, 2], (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))]); self.assertEqual(job.read("video/takes.json"), {"groups": [[1], [2]], "skip": 0})
+            self.assertEqual(batched, [([1, 2], tuple(CFG["takes"]["wan_sizes"]["16:9"]))]); self.assertEqual(job.read("video/takes.json"), {"groups": [[1], [2]], "skip": 0})
         self.assertTrue(video.take_quality(CFG)); self.assertFalse(video.chained(CFG))
 
 
@@ -145,7 +151,7 @@ class Clips(unittest.TestCase):
                 for k in range(plan["takes"][0]["segments"]): p = Path(dd) / f"c{k}.mp4"; p.write_bytes(f"clip{k}".encode()); out[0].append(p)
                 return out
             with mock.patch.object(wan, "animate", animate), mock.patch.object(takes, "chain", chain): video._clips(job, on(), CAPS)
-            self.assertEqual(batched, [([3, 4], (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))])
+            self.assertEqual(batched, [([3, 4], tuple(CFG["takes"]["wan_sizes"]["16:9"]))])
             self.assertEqual(chained[0][0], {"takes": [{"segments": 2}], "motions": ["m1", "m2"]}); self.assertEqual(chained[0][1], {0: "a.png"}); self.assertEqual(chained[0][2], "auto")
             self.assertEqual((vd / "clip2.mp4").read_bytes(), b"clip1"); self.assertEqual(job.read("video/takes.json"), {"groups": [[1, 2], [3], [4]], "skip": 5})
 
