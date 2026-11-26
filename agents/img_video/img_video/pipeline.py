@@ -329,19 +329,21 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
     """storyboard -> (voice on this machine's CPU, in a thread) || (clips on the 3090) -> video. Each stage is resumable by input fingerprint like the image stages."""
     base = {"llm": llm_id}; imgs = job.state["stages"]["images"]["fp"]; vd = video.vdir(job)
     job.run_stage("storyboard", dict(base, v=VIDEO_V["storyboard"], narrated=job.read("plan.json").get("narrated", True), images=imgs, items=fingerprint(job.read("direction.json")), budget=video.narration_budget(caps), sizes=caps["video"]["sizes"][req["aspect"]]),
-                  lambda: video.storyboard(job, cfg, caps), ["video/storyboard.json"])
+                  lambda: video.storyboard(job, cfg, caps, defer_music=video.take_quality(cfg)), ["video/storyboard.json"])
     if stop_after == "storyboard": return
     sb = job.read("video/storyboard.json"); ids = [s["i"] for s in sb["shots"]]; narrated = sb.get("narrated", True)
     vin = _voice_inputs(cfg, sb)
     cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"],
                **({"chain": video.chain_setting(cfg), "takes": cfg.get("takes"), "continues": [bool(s.get("continues")) for s in sb["shots"]]} if video.take_quality(cfg) else {}))      # chaining: the take settings and the grouping decide the clips
-    with ThreadPoolExecutor(1) as ex:
+    with ThreadPoolExecutor(2) as ex:
         fv = ex.submit(job.run_stage, "voice", vin, lambda: video.voice(job, cfg, caps), [f"video/say{i}.wav" for i in ids]) if narrated else None       # a silent video has no voice stage
+        fm = ex.submit(job.run_stage, "music", dict(v=1, plan=sb["music_plan"], music=cfg.get("music")), lambda: video.music_track(job, cfg, caps), ["video/music.json"]) if sb.get("music_plan") else None      # the song, made on this machine while the 3090 renders
         try:
             if stop_after != "voice": job.run_stage("clips", cin, lambda: video.clips(job, cfg, caps), [f"video/clip{i}.mp4" for i in ids])
         finally:
             if fv: fv.result()
+            if fm: fm.result()
     if stop_after in ("voice", "clips"): return
-    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {}),
+    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": video.sb_music(job, sb)} if video.sb_music(job, sb) else {}),
                                 **({"chain": video.chain_setting(cfg), "take_quality": True} if video.take_quality(cfg) else {})),
                   lambda: video.assemble(job, cfg, caps), ["video/video.mp4", "video.json"])

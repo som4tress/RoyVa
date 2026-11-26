@@ -136,6 +136,18 @@ class Storyboard(unittest.TestCase):
         def down(*a, **k): raise songgen.SongError("not reachable")
         self.assertEqual(build(down)["music"]["id"], "upbeat_news")
 
+    def test_with_take_quality_the_song_is_only_planned_in_the_storyboard_and_made_by_its_own_step(self):
+        from img_video import songgen
+        def gen(cfg, caption, lyrics, seconds, dst, log=None, seed=None): Path(dst).write_bytes(b"RIFF"); return Path(dst)
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"narrated": False}); job.write("result.json", {"title": "T", "images": [{"path": "a.png", "topic": "t1"}, {"path": "b.png", "topic": "t2"}]})
+            job.write("direction.json", {"shots": [{"motion": "m1"}, {"motion": "m2"}], "music": {"mood": "pop", "lyrics": "[Chorus] Leo"}})
+            cfg = cfg_with_lib(make_lib(d)); cfg["music"]["generate"] = True
+            video.storyboard(job, cfg, CAPS, defer_music=True); sb = job.read("video/storyboard.json")
+            self.assertNotIn("music", sb); self.assertEqual((sb["music_plan"]["mood"], sb["music_plan"]["lyrics"]), ("pop", "[Chorus] Leo")); self.assertIsNone(video.sb_music(job, sb))
+            with mock.patch.object(songgen, "generate", gen): video.music_track(job, cfg, CAPS)
+            m = video.sb_music(job, sb); self.assertEqual((m["id"], m["level_lufs"]), ("generated", -16.0)); self.assertTrue(Path(m["path"]).is_file())
+
     def test_a_chosen_track_is_in_the_storyboard_and_without_music_the_storyboard_is_the_old_one(self):
         sb = self.build({"music": {"mood": "upbeat news"}}); self.assertEqual((sb["music"]["id"], sb["music"]["level_lufs"], sb["music"]["duck"]), ("upbeat_news", -16.0, True)); self.assertTrue(Path(sb["music"]["path"]).name == "upbeat_news.wav")      # no narration: the track is the only sound
         nar = self.build({"music": {"mood": "upbeat news"}}, narrated=True); self.assertEqual(nar["music"]["level_lufs"], -26.0)                                              # under narration: about 10 dB under the voice
