@@ -44,6 +44,7 @@ HINT = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False
 MAX_PHOTOS = 6
 PHOTO_TYPES = (".jpg", ".jpeg", ".png", ".webp")
 ASPECT_PROP = {"type": "string", "enum": list(ASPECTS), "default": "1:1", "description": "Shape of each picture or of the video."}
+VIDEO_ASPECT_PROP = {"type": "string", "enum": list(ASPECTS), "default": "16:9", "description": "Shape of the video: 16:9 (landscape, the default) unless the user asks for vertical (9:16) or square (1:1)."}
 
 REFERENCE_PROP = {"type": "array", "maxItems": MAX_PHOTOS, "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"path": {"type": "string"}, "who": {"type": "string"}}, "required": ["path"], "additionalProperties": False}]},
                   "description": "OPTIONAL. The photos of the people (or the pet, car, product or other thing) who must appear in the story, from the user's [Attached photo: path] lines, in the order they were sent. Each item is the path exactly as written (never invent one), or {\"path\": ..., \"who\": ...} where `who` is what the user called that person "
@@ -74,7 +75,7 @@ TOOLS = [
          "research_text": {"type": "string", "description": "OPTIONAL. Only if you ALREADY searched the web for this request: the key facts you found (up to about 6000 characters). The video then skips its own web search. Keep `query` short and put facts here, never in `query`."},
          "count": {"type": "integer", "description": f"How many scenes, 1-{MAX_COUNT}. Omit it unless the user gave a number."},
          "seconds": {"type": "integer", "description": f"OPTIONAL. The length of the video in seconds when the user states one (\"1 minute\" is 60, \"a minute and a half\" is 90, \"30 seconds\" is 30), 1-{MAX_SECONDS}. Omit it when the user gave no length. Always pass it when they did."},
-         "aspect": ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
+         "aspect": VIDEO_ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
 ]
 
 
@@ -180,7 +181,7 @@ def _start(kind, args):
         try: seconds = int(seconds)
         except (TypeError, ValueError): return [{"ok": False, "error": f"seconds must be a number 1-{MAX_SECONDS}"}]
         if not 1 <= seconds <= MAX_SECONDS: return [{"ok": False, "error": f"seconds must be 1-{MAX_SECONDS}"}]
-    aspect = str(args.get("aspect", "1:1"))
+    aspect = str(args.get("aspect") or ("16:9" if kind == "video" else "1:1"))          # a video is landscape unless the user asked otherwise
     if aspect not in ASPECTS: return [{"ok": False, "error": f"aspect must be one of {', '.join(ASPECTS)}"}]
     photos = []
     for item in list(args.get("reference_photos") or [])[:MAX_PHOTOS]:
