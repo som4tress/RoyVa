@@ -204,3 +204,14 @@ class Assembly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LineFrames(unittest.TestCase):
+    def test_a_clip_is_rendered_only_as_long_as_its_line_needs_in_wans_4n_plus_1_frames(self):
+        short, long_ = video.line_frames(CAPS, "A short line."), video.line_frames(CAPS, "word " * 40)
+        self.assertEqual((short - 1) % 4, 0); self.assertGreaterEqual(short, 33); self.assertEqual(long_, CAPS["video"]["frames"]); self.assertLess(short, long_)
+        self.assertGreater(video.line_frames(CAPS, "A short line.", lead=1.0), short)
+
+    def test_each_shot_of_a_batch_carries_its_own_length(self):
+        g = wan.hi_workflow(CFG["wan"], [{"prompt": "a", "image_name": "a.png", "seed": 1, "frames": 41}, {"prompt": "b", "image_name": "b.png", "seed": 2}], 704, 400, 81)
+        self.assertEqual((g["1200"]["inputs"]["length"], g["1201"]["inputs"]["length"]), (41, 81))

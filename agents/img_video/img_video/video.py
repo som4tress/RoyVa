@@ -26,6 +26,19 @@ def chain_setting(cfg):
 def chained(cfg): return chain_setting(cfg) != "off"
 
 
+LINE_SAFETY = 1.10      # a line's spoken length is estimated from its characters and the voice's measured rate; 10% more frames than that (the voice can also speed up 15%)
+
+
+def line_frames(caps, text, gender="", lead=0.0, hand_over=0.0):
+    """Frames for a clip that only has to cover its narration line (take quality, stitched): the estimated speech + the gap (+ the lead-in before the first line, + the crossfade into the next shot), rounded up to
+    Wan's 4n+1 frames, at least 33 (2 s), at most the full clip. A clip without a line keeps the full length."""
+    v = caps["video"]; rate = config.cap(caps, "tts_chars_per_second")
+    if gender and gender in (caps.get("tts_chars_per_second_voices") or {}): rate = config.cap(caps, "tts_chars_per_second_voices", gender)
+    need = len(" ".join(str(text).split())) / rate * LINE_SAFETY + STITCH_GAP + lead + hand_over
+    n = math.ceil(need * v["wan_fps"]); n = n + (1 - n) % 4                          # 4n+1
+    return max(33, min(v["frames"], n))
+
+
 def take_quality(cfg):
     """[director] take_quality (default on): what chaining brought, without the chaining. The writer asks for natural real-time pace with everyone kept in frame, the first picture of every take (every shot when nothing
     is chained) shows each photographed subject's face, the clips use the [takes] size/steps/LoRAs/pace, and no clip is slowed down (lines get the voice speed-up only). Always on when chain is on."""
@@ -176,7 +189,11 @@ def _chained_clips(job, cfg, caps, sb, d):
     c2, size = wan_settings(cfg, caps, aspect, sb["wan"]); tag = job.id[-12:].replace("-", ""); T = {}; skip = 0
     singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]
     job.log(f"  takes: {len(groups)} ({len(multi)} chained: " + ", ".join(f"shots {g[0]}-{g[-1]}" for g in multi) + ")" if multi else f"  takes: {len(groups)}, none chained")
-    if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"]} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
+    gender = {x["id"]: x["gender"] for x in sb.get("narrators") or []}; xf = caps["padding"]["crossfade_seconds"]
+    lined = [i for i in singles if sb.get("narrated", True) and by[i].get("narration")]; first = min(lined) if lined else None
+    frames = {i: line_frames(caps, by[i]["narration"], gender.get(by[i].get("speaker"), ""), caps["padding"]["lead_seconds"] if i == first else 0.0, xf if i != max(by) else 0.0) for i in lined}       # rendered only as long as its line needs
+    if frames: job.log("  clip lengths (frames) fitted to the lines: " + ", ".join(f"{i}:{f}" for i, f in sorted(frames.items())))
+    if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"], **({"frames": frames[i]} if i in frames else {})} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
     if multi:
         cd = d / "chain"; cd.mkdir(exist_ok=True)
         plan = {"takes": [{"segments": len(g)} for g in multi], "motions": [by[i]["motion"] for g in multi for i in g]}

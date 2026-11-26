@@ -54,7 +54,7 @@ def _shot(wf, k, sh, width, height, frames):
     enc, img, i2v = str(1000 + k), str(1100 + k), str(1200 + k)
     wf[enc] = {"class_type": "CLIPTextEncode", "inputs": {"clip": ["3", 0], "text": sh["prompt"]}}
     wf[img] = {"class_type": "LoadImage", "inputs": {"image": sh["image_name"]}}
-    wf[i2v] = {"class_type": "WanImageToVideo", "inputs": {"positive": [enc, 0], "negative": ["5", 0], "vae": ["4", 0], "width": width, "height": height, "length": frames, "batch_size": 1, "start_image": [img, 0]}}
+    wf[i2v] = {"class_type": "WanImageToVideo", "inputs": {"positive": [enc, 0], "negative": ["5", 0], "vae": ["4", 0], "width": width, "height": height, "length": int(sh.get("frames") or frames), "batch_size": 1, "start_image": [img, 0]}}       # a shot may be shorter (rendered to its line's length)
     return i2v
 
 
@@ -163,7 +163,7 @@ def _hi_pass(cfg, caps, shots, size, job_tag, log):
     log(f"animating {len(shots)} shots at {width}x{height}, {w['steps']} steps: {w['hi']} / {w['lo']} / {w['clip']}")
     T = {}; t0 = time.time(); pool = ThreadPoolExecutor(6)
     names = list(pool.map(lambda s: upload(base, open(s["image"], "rb").read(), f"{job_tag}_still{s['i']}.png"), shots)); T["upload_images"] = round(time.time() - t0, 1)
-    batch = [{"prompt": s["motion"], "image_name": n, "seed": 1000 + s["i"]} for s, n in zip(shots, names)]
+    batch = [{"prompt": s["motion"], "image_name": n, "seed": 1000 + s["i"], **({"frames": int(s["frames"])} if s.get("frames") else {})} for s, n in zip(shots, names)]
     pa = {}; t = time.time(); _, lat = run_multi(base, hi_workflow(w, batch, width, height, frames), w["timeout"], prof=pa); T["job_a"] = round(time.time() - t, 1); log(wsprobe.describe("job A (high-noise)", pa))
     ids = [str(2200 + k) for k in range(len(shots))]
     if not all(i in lat for i in ids): raise comfy.ComfyError("the high-noise pass did not return every latent")
