@@ -17,10 +17,11 @@ def base_url(cfg):
     return f"http://{host}:{int(m.get('service_port', 8199))}"
 
 
-def generate(cfg, caption, lyrics, seconds, dst, log=lambda m: None, seed=None):
+def generate(cfg, caption, lyrics, seconds, dst, log=lambda m: None, seed=None, bpm=None):
     """Ask the service for a song of about `seconds` seconds (instrumental when `lyrics` is empty) and write the wav to `dst`."""
     m = cfg.get("music") or {}; body = {"caption": caption, "lyrics": lyrics or "", "seconds": max(10, min(240, int(round(seconds))))}
     if seed is not None: body["seed"] = int(seed)
+    if bpm: body["bpm"] = int(bpm)                                                     # the tempo the director chose (the service accepts 40-200); without it the model picks one
     req = urllib.request.Request(base_url(cfg) + "/generate", data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "X-Token": str(m.get("service_token") or "")})
     try:
         with urllib.request.urlopen(req, timeout=float(m.get("service_timeout", 300))) as r: data = r.read()

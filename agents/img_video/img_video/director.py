@@ -251,7 +251,9 @@ def _norm_cast(an, n, subjects=None):
     an["narration_voice"] = an["narration_voice"].strip() if _s(an, "narration_voice") else "a neutral narrator"
     m = an.get("music"); mood = " ".join(str(m.get("mood")).split()) if isinstance(m, dict) and isinstance(m.get("mood"), str) else ""
     lyr = re.sub(r"[ \t]+", " ", m["lyrics"]).strip()[:1200] if mood and isinstance(m.get("lyrics"), str) else ""
-    an["music"] = ({"mood": mood, **({"lyrics": lyr} if lyr else {})}) if mood else None                 # the style of the background music when the request asked for one, and the words of a sung song
+    bpm = m.get("bpm") if mood and isinstance(m.get("bpm"), (int, float)) and not isinstance(m.get("bpm"), bool) and 40 <= m.get("bpm") <= 200 else None
+    an["music"] = ({"mood": mood, **({"lyrics": lyr} if lyr else {}), **({"bpm": int(bpm)} if bpm else {})}) if mood else None
+    an["pace"] = an.get("pace") if an.get("pace") in PACES else ""                 # the style of the background music when the request asked for one, and the words of a sung song
     an["set"] = " ".join(an["set"].split())[:300] if isinstance(an.get("set"), str) else ""                                  # the one unchanging place the whole piece happens in; "" when it moves between places
     an["narrators"] = voices.norm_narrators(an.get("narrators"))                                  # [] unless the request asked for several people to speak the voice-over
     return an
@@ -370,7 +372,9 @@ def photo_brief(req, subjects):
 
 
 def analyze(job, cfg, caps, p, req, res, n, sat):
-    lim = cfg["limits"]; subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []; known = {f"{k}.{j}" for k, subs in enumerate(subjects, 1) for j in range(1, len(subs) + 1)}; asked = []
+    lim = cfg["limits"]; subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []
+    if subjects and req.get("video") and video.take_quality(cfg): subjects = strip_pose(subjects, req.get("query", ""))       # a photo gives looks, never a pose (unless the request asks for it)
+    known = {f"{k}.{j}" for k, subs in enumerate(subjects, 1) for j in range(1, len(subs) + 1)}; asked = []
     for attempt in range(lim["max_research_queries"] + 1):
         def check(o):
             _as_list(o, "rules", "open_details")
@@ -397,7 +401,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
                 "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
-                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\"" + (VOICE_IN_CHARACTER if req.get("video") and video.take_quality(cfg) else "") + ")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
+                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\"" + (VOICE_IN_CHARACTER if req.get("video") and video.take_quality(cfg) else "") + ")" + NARRATORS_CLAUSE if p.get("narrated") else "") + ((MUSIC_CLAUSE_TQ if video.take_quality(cfg) else MUSIC_CLAUSE) if req.get("video") else "") + (PACE_FIELD if req.get("video") and video.take_quality(cfg) else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
             if known and not any(c["origin"] == "photo" for c in an["characters"]): job.log("  photos NOT USED: the director could not tie any character to the people in them")
@@ -608,6 +612,14 @@ CONTINUES_SHOT = ("This shot continues the previous shot without a cut: the vide
 MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a song, a score or a soundtrack: {\"mood\": the style of the music as genre, instruments and tempo in about 15 words (for a sung song add: catchy chorus, warm vocals), "
                 "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}; "
                 "for every other request null)")
+MUSIC_CLAUSE_TQ = (", \"music\" (ONLY when the request asks for background music, a song, a score or a soundtrack: {\"mood\": the style of the music as genre, instruments and tempo in about 15 words: the genre the request names "
+                   "always wins; otherwise it follows the pace (action: upbeat pop or dance; presenting: light and steady under the voice; scenic: cinematic or ambient; calm: a gentle ballad); a catchy song is pop with a catchy chorus "
+                   "and the lead vocals up front; orchestral, ambient or chimes only when the request asks for them, "
+                   "\"bpm\": the tempo as a number that fits that style (a ballad 70-90, pop 110-130, dance 120-128), "
+                   "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}; "
+                   "for every other request null)")       # [director] take_quality (owner 2026-11-26: "catchy" songs came out slow and instrumental; no tempo was ever sent)
+
+
 SET_FOCUS = (", \"set\" (does the request put its speakers or subject in ONE unchanging place seen from a camera that does not travel, such as a studio, room, desk, classroom or stage, with nothing saying they go anywhere else? Places that are only talked about or shown on a screen do not count: what counts is where the people and the camera are. "
              "If yes: a description of the empty place itself, its walls, furniture, equipment and light, in at most 40 words and without any person in it. If the piece moves between places, follows travel or shows different locations: an empty string)")
 NARRATORS_FOCUS = (", \"narrators\" (who speaks. When a person shown on screen speaks, such as a presenter, host, reporter, teacher or anchor, or the request names speakers by gender or role, list each one. A person shown on screen who is asked to report, explain or present something speaks it aloud, so they are a speaker: "
@@ -700,7 +712,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + (NARRATION_CLEAR if narrated and chain_on else "")
+                + (NARRATION_CLEAR if narrated and chain_on else "") + (PACE_RULES.get(an.get("pace") or "", "") if chain_on else "")
                 + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, tq=chain_on, prev_about=(out[-1].get("about") if out else None)))
             if chain_on and narrated and isinstance(o.get("narration"), str) and len(o["narration"]) > int(budget * SLACK):
                 if log: log(f"  shot {k}: line of {len(o['narration'])} characters cut at a clause to {int(budget * SLACK)}")
@@ -743,6 +755,31 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
+
+
+PACES = ("action", "presenting", "scenic", "calm")
+PACE_FIELD = (", \"pace\" (the movement the piece needs, one of: \"action\" (the subjects move or travel: walking, running, dancing, racing, chasing, playing), \"presenting\" (someone talks to the camera "
+              "in one place: news, a teacher, a host, a guide explaining), \"scenic\" (places, landscapes, buildings or products, or an explainer without people), \"calm\" (a quiet, emotional or romantic moment, a portrait))")      # [director] take_quality
+PACE_RULES = {                                                       # [director] take_quality: the motion of every shot follows the detected pace (owner 2026-11-26: Leo stood still in 3 of 7 shots and the video felt like slow motion)
+    "action": "Pace of the piece: action. In this shot the subjects visibly move the whole time (walking, trotting, running, playing, dancing, travelling) with a natural gait, never standing still or holding a pose, and the camera tracks them. ",
+    "presenting": "Pace of the piece: presenting. The presenter speaks to the camera with natural gestures, head turns and expressions, staying where they are (seated or standing) unless the request has them walk; a slow camera push or drift is fine. ",
+    "scenic": "Pace of the piece: scenic. The camera moves through or around the scene (a pan, push, orbit or fly-over) and anything that naturally moves keeps moving (water, clouds, traffic, people in the distance). ",
+    "calm": "Pace of the piece: calm. Small, natural movement (breathing, a glance, a smile, hair in the wind, a slow step) and a gentle camera drift; stillness is fine. "}
+POSE = re.compile(r"\b(?:sitting|sits|seated|standing|stands|lying|lies|laying|kneeling|crouching|crouched|squatting|posture|pose|posing|leaning|reclining)\b", re.I)
+
+
+def strip_pose(subjects, query=""):
+    """[director] take_quality: a photo gives looks, never a pose. Each photo subject's look loses the comma-separated items that describe a pose (sitting, standing, posture...), unless the request itself asks for that pose
+    (Leo's "sitting posture" from his photo made every picture sit him down, and his clips had to animate a sitting dog into a trot)."""
+    asked = {w.lower() for w in POSE.findall(query or "")}
+    out = []
+    for subs in subjects or []:
+        new = []
+        for x in subs:
+            items = [i for i in compose.items_of(x.get("look", "")) if not POSE.findall(i) or {w.lower() for w in POSE.findall(i)} & asked]       # a pose item stays only when the request asks for that pose
+            new.append(dict(x, look=", ".join(items)))
+        out.append(new)
+    return out
 
 
 NARRATION_CLEAR = ("This shot's line is heard right after the lines above: write ONE complete sentence that makes sense on its own when heard, not a fragment or a headline; "
@@ -836,7 +873,9 @@ def _direct(job, cfg, caps, feed):
     if portraits:
         job.log("  portraits to draw first (the reference for every picture that shows them): " + ", ".join(f"{x['name']} (reference image {x['number']})" for x in portraits))
         if feed: feed(("portraits", portraits))
-    cleans = clean_references(cfg, req, an, describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [])
+    photo_subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []
+    if photo_subjects and req.get("video") and video.take_quality(cfg): photo_subjects = strip_pose(photo_subjects, req.get("query", ""))      # the clean reference is drawn from the looks too
+    cleans = clean_references(cfg, req, an, photo_subjects)
     if cleans:
         job.log("  clean reference(s) to draw first (the photo of an animal or thing, alone on a plain background, replaces the photo as the reference): photo " + ", ".join(str(c["number"]) for c in cleans))
         if feed: feed(("cleans", cleans))
@@ -846,7 +885,7 @@ def _direct(job, cfg, caps, feed):
     job.write("director/01_analyze.json", an); job.write("director/02_decide.json", dec); job.write("director/03_budget.json", prompt_budget(cfg, dec)); job.write("director/04_shots.json", sh)
     job.write("research.json", res)
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
-                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
+                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], **({"pace": an["pace"]} if an.get("pace") else {}), "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
     job.write("items.json", {**({"portraits": portraits} if portraits else {}), **({"cleans": cleans} if cleans else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
                              "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {}), **({"expect": x["expect"]} if x.get("expect") else {}), **({"continues": True} if x.get("continues") else {})} for x in sh]})
     if feed: feed(("end",))
