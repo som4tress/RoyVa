@@ -131,6 +131,23 @@ class CheckRedraws(unittest.TestCase):
             self.assertEqual((job.dir / "images" / "01.png").read_bytes(), b"draw2")
 
 
+class PipelinedChecks(unittest.TestCase):
+    def test_the_next_picture_is_drawn_while_the_previous_one_is_checked_and_a_failure_is_redrawn_after(self):
+        from img_video import verify
+        with tempfile.TemporaryDirectory() as d:
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "x", "narrated": False})
+            job.write("direction.json", {"style_line": "S"}); job.write("items.json", {"title": "T", "items": [{"topic": "a", "caption": "c", "image_prompt": "p1", "refs": [1], "expect": {"place": "Paris"}}, {"topic": "b", "caption": "c", "image_prompt": "p2", "refs": [1], "expect": {"place": "Paris"}}]})
+            order = []; verdict = {b"p1#0": (False, ["back view"]), b"p1#1": (True, []), b"p2#0": (True, [])}; k = {}
+            def gen(base, c, prompt, w, h, seed, **kw):
+                key = prompt.split(",")[0]; n = k.get(key, 0); k[key] = n + 1; order.append(f"{key}#{n}"); return f"{key}#{n}".encode(), 0.1
+            with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "backend", return_value="qwen-image-21"), mock.patch.object(comfy, "upload", return_value="r"), \
+                 mock.patch.object(comfy, "generate_image", gen), mock.patch.object(verify, "check_picture", lambda c, png, e: verdict[png]), mock.patch.object(guard, "LOCK", Path(d) / "gpu.lock"), \
+                 mock.patch.object(Job, "reference_paths", lambda self: [Path(d) / "p.jpg"]):
+                (Path(d) / "p.jpg").write_bytes(b"jpg"); pipeline.images(job, CFG, CAPS)
+            self.assertEqual(order, ["p1#0", "p2#0", "p1#1"]); self.assertEqual((job.dir / "images" / "01.png").read_bytes(), b"p1#1"); self.assertEqual((job.dir / "images" / "02.png").read_bytes(), b"p2#0")
+            self.assertEqual([t["ok"] for t in job.read("verify.json")["1"]], [False, True])
+
+
 def clip(path, seconds_frames=81, fps=16, color="red"):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=160x96:r={fps}", "-frames:v", str(seconds_frames), "-pix_fmt", "yuv420p", str(path)], check=True)
 

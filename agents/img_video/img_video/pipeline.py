@@ -174,7 +174,27 @@ def _images(job, cfg, caps, source):
                 png, secs = comfy.generate_image(base, cfg["comfy"], ", ".join(part for part in (c["prompt"], cfg["policy"].get("image_text")) if part), w, h, int(fingerprint([job.id, "clean", k]), 16) % 2**31, refs=[orig]); render += secs
                 (job.dir / "clean" / f"{k}.png").write_bytes(png); replaced[k] = job.dir / "clean" / f"{k}.png"; job.log(f"  clean reference of photo {k} in {secs:.1f}s (replaces the photo as the reference)")
             except (comfy.ComfyError, OSError, IndexError) as e: job.log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
+    pipelined = bool(req.get("video")) and video.take_quality(cfg); pending = None; checker = ThreadPoolExecutor(1)
+
+    def finish(i, x, retries, tries, png, fut, t0, draw):
+        """Collects a pipelined first check; on failure the picture is redrawn now (attempts 2..), each checked in turn, keeping the draw with the fewest problems. Returns the extra render seconds."""
+        try: ok, problems = fut.result()
+        except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); return 0.0          # noqa: BLE001  a check that cannot run never fails or delays the job
+        tries.append({"attempt": 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)}); drawn = [(len(problems), 0, png)]; extra = 0.0
+        job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if retries else "")))
+        for attempt in range(1, 1 + retries):
+            if ok: break
+            png, secs = draw(attempt); extra += secs; t1 = time.time()
+            try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
+            except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); return extra      # noqa: BLE001
+            tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t1, 1)}); drawn.append((len(problems), attempt, png))
+            job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if attempt < retries else "")))
+        if not ok:
+            best = min(drawn, key=lambda t: (t[0], -t[1])); (job.dir / "images" / f"{i:02d}.png").write_bytes(best[2]); job.log(f"    check {i}: no draw passed; kept attempt {best[1] + 1} ({best[0]} problem(s))")
+        return extra
+
     for i, x in source.items():
+        if x.get("continues") and pending and pending[0] == i - 1: render += finish(*pending); pending = None          # a continuing shot copies the picture before it: that picture must be final
         if x.get("continues") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file():          # a shot that continues the one before has no picture of its own: its clip goes on from the take's first picture
             shutil.copyfile(job.dir / "images" / f"{i - 1:02d}.png", job.dir / "images" / f"{i:02d}.png"); job.log(f"  image {i}/{n}: continues shot {i - 1} (not drawn)"); progress.update(pictures_done=i, pictures_total=n); continue
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
@@ -184,13 +204,19 @@ def _images(job, cfg, caps, source):
         cur, tries = x["image_prompt"], []
         pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and bool(x.get("refs")) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
         retries = (max(int(pc.get("picture_check_retries", 1)), 2) if video.take_quality(cfg) and req.get("video") else int(pc.get("picture_check_retries", 1))) if narrow else (ver["retries"] if ver["enabled"] else 0)      # take quality: 2 redraws (the take path's measured setting)
-        drawn = []                                                                                           # (problems, png) of each checked attempt: a picture that never passes keeps the attempt with the fewest problems
-        for attempt in range(1 + retries):
+        def draw(attempt, x=x, i=i, cur=cur):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
             seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
             png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": [ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)]} if x.get("refs") else {}))
-            render += secs
             (job.dir / "images" / f"{i:02d}.png").write_bytes(png); job.log(f"  image {i}/{n} in {secs:.1f}s: {x['topic'][:70]}" + (f" (attempt {attempt + 1})" if attempt else "")); progress.update(pictures_done=i, pictures_total=n)
+            return png, secs
+        if narrow and pipelined:                                            # take quality: the first draw's check runs on this machine while the 3090 draws the next picture; a failed check is redrawn when it is collected
+            png, secs = draw(0); render += secs
+            if pending: render += finish(*pending)
+            pending = (i, x, retries, tries, png, checker.submit(verify.check_picture, cfg["llm"], png, x["expect"]), time.time(), draw); report[str(i)] = tries; continue
+        drawn = []                                                                                           # (problems, png) of each checked attempt: a picture that never passes keeps the attempt with the fewest problems
+        for attempt in range(1 + retries):
+            png, secs = draw(attempt); render += secs
             if narrow:
                 t0 = time.time()
                 try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
@@ -208,6 +234,8 @@ def _images(job, cfg, caps, source):
             if ok or attempt == ver["retries"]: break
             cur = verify.fix_prompt(cfg["llm"], cur, x["caption"], problems)
         report[str(i)] = tries
+    if pending: render += finish(*pending)
+    checker.shutdown(wait=False)
     job.write("verify.json", report)
     return render
 
