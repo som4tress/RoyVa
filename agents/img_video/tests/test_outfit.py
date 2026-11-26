@@ -35,7 +35,8 @@ class Prompts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", make_fake([], [[], []], seen)):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "mysterious", "narrated": True}); job.write("research.json", [])
             director.direct(job, CFG, CAPS)
-        self.assertEqual(H([u for s, u in seen if "fixing every open detail" in s][0]), "14250678382f4c3c")                # pinned before the outfit field existed
+        decide = [u for s, u in seen if "fixing every open detail" in s][0]; self.assertIn(director.REALISM_DEFAULT, decide)          # take quality: realistic unless the request asks for another look
+        self.assertEqual(H(decide.replace(director.REALISM_DEFAULT, "")), "14250678382f4c3c")                # pinned before the outfit field existed
 
     def test_the_cast_prompt_with_a_cast_asks_for_the_outfit(self):
         _, sent, _ = decide([[{"id": "m", "appearance": "30s man, charcoal suit", "outfit": "charcoal suit"}]]); self.assertIn('"outfit"', sent[0])

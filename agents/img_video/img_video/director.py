@@ -443,7 +443,7 @@ def decide(cfg, req, p, an, res, log=None):
         + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "")
         + (f"Characters who speak (their gender is fixed by their voice; write them as that gender): {json.dumps([{'id': x['character'], 'gender': x['gender']} for x in an.get('narrators') or [] if x.get('character')], ensure_ascii=False)}\n" if any(x.get("character") for x in an.get("narrators") or []) else "") + "\n"
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
-        "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
+        "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits" + (REALISM_DEFAULT if req.get("video") and video.take_quality(cfg) else "") + "), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
         + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
         + "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]}", temperature=0.4, max_tokens=3000, check=check)
     o["style"] = fit_style(cfg, o["style"], style_cap, log)
@@ -735,6 +735,10 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
+
+
+REALISM_DEFAULT = ("; photographic realism, real-looking people and places, unless the request itself asks for another look (animated, cartoon, anime, illustration, painting, 3D render, "
+                   "pixel art, claymation and the like); a tone such as dark, dramatic or light-hearted is lighting and mood, not a reason to leave realism")      # [director] take_quality, owner 2026-11-26: realistic unless asked otherwise
 
 
 VOICE_IN_CHARACTER = ("; but write \"<character name>, in the first person\" when a named character leads the story and acts it out on screen (a detective investigating, an explorer on a quest, a host or "
