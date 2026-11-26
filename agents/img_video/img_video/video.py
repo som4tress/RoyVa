@@ -264,8 +264,8 @@ def _assemble_takes(job, cfg, caps, sb, d):
     """The video when chaining is on: each take is one continuous piece (chained clips faded across their overlap), takes are joined by the usual crossfade, nothing is slowed down; each line starts at its shot's start
     plus the lead-in (never before the previous line ended) and is sped up at most max_tempo; then the music."""
     v, pad = caps["video"], caps["padding"]; ow, oh = sb["out"]; tk = job.read("video/takes.json"); groups, skip = tk["groups"], int(tk.get("skip") or 0)
-    narrated = sb.get("narrated", True); xf = pad["crossfade_seconds"]; segs, shot_durs = [], []
-    for g in groups:
+    narrated = sb.get("narrated", True); xf = pad["crossfade_seconds"]
+    def one_take(g):                                                         # join a take's clips (if several), then smooth it to the output rate and size; the takes run in parallel (each ffmpeg is one take)
         clips = [d / f"clip{i}.mp4" for i in g]; src = clips[0]; o = d / f"take{g[0]}.mp4"
         if len(g) > 1 and skip:
             src = d / f"take{g[0]}_join.mp4"; overlap_join(clips, src, v["frames"], v["wan_fps"], skip); ds = nominal_durs(len(g), v["frames"], v["wan_fps"], skip)
@@ -273,7 +273,9 @@ def _assemble_takes(job, cfg, caps, sb, d):
             (d / f"take{g[0]}.txt").write_text("".join(f"file '{c.name}'\n" for c in clips)); src = d / f"take{g[0]}_join.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(d / f"take{g[0]}.txt"), "-c", "copy", str(src)], check=True); ds = [_dur(c) for c in clips]
         else: ds = [_dur(src)]
-        _smooth(src, o, caps, ow, oh); segs.append(o); shot_durs.append(list(ds))
+        _smooth(src, o, caps, ow, oh); return o, list(ds)
+    with ThreadPoolExecutor(min(8, max(1, len(groups)))) as ex: done = list(ex.map(one_take, groups))         # in order
+    segs, shot_durs = [o for o, _ in done], [ds for _, ds in done]
     for k in range(len(shot_durs) - 1): shot_durs[k][-1] -= xf                    # the crossfade into the next take eats the end of this take's last shot
     durs = [x for ds in shot_durs for x in ds]; silent = d / "silent.mp4"
     if len(segs) == 1: shutil.copyfile(segs[0], silent)
