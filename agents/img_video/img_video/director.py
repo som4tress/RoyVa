@@ -626,11 +626,14 @@ SHOT_VIEW = (", \"view\" (the camera view of this shot, one of: front (the subje
 VIEWS = ("front", "side", "rear", "other")
 
 
+COLORS_NOT_CLOTHES = ("\"colors\": the colors of the key objects and the light}", "\"colors\": the colors of the place, the key objects and the light, never the characters' clothes (their outfit is fixed by the cast line)}")      # [director] take_quality: a colors field that named clothes overrode the cast outfit (Paris benchmark picture 5)
+
+
 def shot_format(video=True, narrated=True, speakers=None, emotions=None, views=False, about=False, natural=False):
     """The fields a shot needs: always scene and caption; a motion line only for a video; a narration line only for a narrated video; and, only when several narrators were asked for, who speaks the line and how."""
     who = ((f", \"speaker\" (who says this line, one of: {', '.join(speakers)}; they trade lines like a conversation, reacting to each other, and the same one never speaks three lines in a row)" if speakers else "")
            + (f", \"emotion\" (how this line is delivered, one of: {', '.join(emotions)})" if speakers and emotions else "")) if narrated else ""
-    return SHOT_HEAD + ((SHOT_MOTION_NATURAL if natural else SHOT_MOTION) if video else "") + (SHOT_ABOUT if narrated and about else "") + (SHOT_NARRATION if narrated else "") + who + (SHOT_VIEW if views else "") + "."
+    return (SHOT_HEAD.replace(*COLORS_NOT_CLOTHES) if natural else SHOT_HEAD) + ((SHOT_MOTION_NATURAL if natural else SHOT_MOTION) if video else "") + (SHOT_ABOUT if narrated and about else "") + (SHOT_NARRATION if narrated else "") + who + (SHOT_VIEW if views else "") + "."
 
 
 SHOT_FORMAT = shot_format()

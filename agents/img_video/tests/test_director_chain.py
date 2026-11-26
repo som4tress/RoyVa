@@ -62,9 +62,9 @@ class Director(unittest.TestCase):
     def test_with_chaining_off_nothing_is_chained_but_the_take_wording_stays_and_the_old_director_has_neither(self):
         items, seen = self.run_direct(CFG, [False, True, False]); shots = [u for s, u in seen if "ONE shot" in s]
         self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u for s, u in seen)); self.assertFalse(any(x.get("continues") for x in items["items"]))
-        self.assertTrue(all(director.SHOT_MOTION_NATURAL in u for u in shots))
+        self.assertTrue(all(director.SHOT_MOTION_NATURAL in u and director.COLORS_NOT_CLOTHES[1] in u for u in shots))
         old = copy.deepcopy(CFG); old["director"]["take_quality"] = False; items, seen = self.run_direct(old, [False, True, False])
-        self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u or director.SHOT_MOTION_NATURAL in u for s, u in seen))
+        self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u or director.SHOT_MOTION_NATURAL in u or director.COLORS_NOT_CLOTHES[1] in u for s, u in seen))
 
 
 class TakeQualityWithoutChaining(unittest.TestCase):
