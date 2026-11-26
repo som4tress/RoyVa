@@ -696,6 +696,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
+                + (NARRATION_CLEAR if narrated and chain_on else "")
                 + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
@@ -735,6 +736,11 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
+
+
+NARRATION_CLEAR = ("This shot's line is heard right after the lines above: write ONE complete sentence that makes sense on its own when heard, not a fragment or a headline; "
+                   "name the people and things it is about (for example the person's name, the company, the place) instead of he, she, it, they or this, unless the line just before named them; "
+                   "and let it follow on from the line before, so the whole voice-over tells one connected story or explanation. ")      # [director] take_quality, owner 2026-11-26: lines were fragments with unclear he/it/they
 
 
 REALISM_DEFAULT = ("; photographic realism, real-looking people and places, unless the request itself asks for another look (animated, cartoon, anime, illustration, painting, 3D render, "
