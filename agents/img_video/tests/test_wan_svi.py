@@ -85,3 +85,10 @@ class SharedHelpers(unittest.TestCase):
         with mock.patch.object(wan_svi, "check"), mock.patch.object(wan_svi.comfy, "wait_until_free"), mock.patch.object(wan_svi.wan, "upload", return_value="n"), mock.patch.object(wan_svi.wan, "run_multi", side_effect=run_multi):
             wan_svi.chain(CFG, CAPS, a, ["word " * 200], d, (832, 480))
         self.assertTrue(sent and all(len(s) <= 490 for s in sent))
+
+
+class TorchCompile(unittest.TestCase):
+    def test_the_compile_node_sits_between_the_speed_lora_and_the_sampler_only_when_switched_on(self):
+        from img_video import wan
+        g = wan._loaders(dict(W, torch_compile=True), "hi", 704, 400); self.assertEqual(g["22"]["class_type"], "TorchCompileModel"); self.assertEqual(g["9"]["inputs"]["model"], ["22", 0]); self.assertEqual(g["22"]["inputs"]["model"], ["20", 0])
+        g = wan._loaders(W, "hi", 704, 400); self.assertNotIn("22", g); self.assertEqual(g["9"]["inputs"]["model"], ["20", 0])

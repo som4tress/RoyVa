@@ -1,6 +1,6 @@
 """Speed bench for [director] chain: re-renders the clips of a finished chained job (same pictures, motions, takes) at another clip size / step count, with the chained takes run ROUND-ROBIN
 (clip k of every take: all high-noise jobs, then all low-noise jobs, so consecutive ComfyUI jobs use the same expert), then assembles the video like the pipeline. Writes a fresh bench job; the source job is untouched.
-Usage: python3 bench/chain_speed.py SOURCE_JOB_ID WIDTH HEIGHT STEPS LABEL"""
+Usage: python3 bench/chain_speed.py SOURCE_JOB_ID WIDTH HEIGHT STEPS LABEL [compile]"""
 import json
 import shutil
 import sys
@@ -29,11 +29,12 @@ def rr_chain(c2, caps, takes_in, d, size, log):
     return {t: s["clips"] for t, s in enumerate(st)}
 
 
-def main(src_id, width, height, steps, label):
+def main(src_id, width, height, steps, label, compile_=""):
     cfg, caps = config.load(); root = config.jobs_dir(cfg); src = Job.load(root, src_id)
     sb = src.read("video/storyboard.json"); groups = src.read("video/takes.json")["groups"]
     cfg = {**cfg, "director": {**(cfg.get("director") or {}), "chain": "auto"}}
     c2, _ = takes.wan_cfg(cfg, caps, "16:9"); c2["wan"]["steps"] = int(steps); size = (int(width), int(height))
+    if compile_ == "compile": c2["wan"]["torch_compile"] = True
     job = Job.create(root, {"query": f"bench {label}: clips of {src_id}", "aspect": "16:9", "video": True, "bench": True}); d = video.vdir(job)
     job.write("video/storyboard.json", dict(sb, wan=list(size))); by = {s["i"]: s for s in sb["shots"]}; log = job.log
     singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]; T = {}
@@ -47,9 +48,9 @@ def main(src_id, width, height, steps, label):
         for k, i in enumerate(g): shutil.copyfile(out[t][k], d / f"clip{i}.mp4")
     job.write("video/takes.json", {"groups": groups, "skip": wan_svi.overlap_frames(1)})
     video.assemble(job, cfg, caps); r = job.read("video.json")
-    res = {"label": label, "size": size, "steps": int(steps), "times": T, "video": r["path"], "seconds": r["seconds"], "job": job.id}
+    res = {"label": label, "size": size, "steps": int(steps), "compile": compile_ == "compile", "times": T, "video": r["path"], "seconds": r["seconds"], "job": job.id}
     print("RESULT " + json.dumps(res), flush=True)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:6])
+    main(*sys.argv[1:7])
