@@ -483,7 +483,7 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if narration and about:                                            # the line must name what it is about, so that someone who has seen nothing else can follow it
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
-            same = tq and bool(ab) and ab == compose.words(prev_about or "")                     # take quality: the subject is named when it changes, not in every line
+            same = tq and bool({w for w in ab if len(w) > 3} & {w for w in compose.words(prev_about or "") if len(w) > 3})      # take quality: the subject is named when it changes, not in every line ("Eiffel Tower height" after "Eiffel Tower construction" is the same subject)
             if ab and not same and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
         if narration and prev_lines and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
             mine = set(re.findall(r"[a-z0-9]+", o["narration"].lower()))
