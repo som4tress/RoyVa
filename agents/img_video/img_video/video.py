@@ -191,7 +191,8 @@ def _chained_clips(job, cfg, caps, sb, d):
     job.log(f"  takes: {len(groups)} ({len(multi)} chained: " + ", ".join(f"shots {g[0]}-{g[-1]}" for g in multi) + ")" if multi else f"  takes: {len(groups)}, none chained")
     gender = {x["id"]: x["gender"] for x in sb.get("narrators") or []}; xf = caps["padding"]["crossfade_seconds"]
     lined = [i for i in singles if sb.get("narrated", True) and by[i].get("narration")]; first = min(lined) if lined else None
-    frames = {i: line_frames(caps, by[i]["narration"], gender.get(by[i].get("speaker"), ""), caps["padding"]["lead_seconds"] if i == first else 0.0, xf if i != max(by) else 0.0) for i in lined}       # rendered only as long as its line needs
+    fit = bool((cfg.get("takes") or {}).get("fit_clips_to_lines", False))          # off: 2026-11-26 the estimate under-measured a slower voice; 12 of 13 lines overran their clips and a 60 s request came out at 29 s
+    frames = {} if not fit else {i: line_frames(caps, by[i]["narration"], gender.get(by[i].get("speaker"), ""), caps["padding"]["lead_seconds"] if i == first else 0.0, xf if i != max(by) else 0.0) for i in lined}       # rendered only as long as its line needs
     if frames: job.log("  clip lengths (frames) fitted to the lines: " + ", ".join(f"{i}:{f}" for i, f in sorted(frames.items())))
     if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"], **({"frames": frames[i]} if i in frames else {})} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
     if multi:
