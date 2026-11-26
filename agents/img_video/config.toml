@@ -137,6 +137,7 @@ duck = true                          # lower the track while someone speaks (sid
 
 [takes]
 # The seamless path (img_video take): clip size and steps. 832x480 at 4 steps measured clearly sharper faces than 576x320 at 3 (45 s -> 76 s per clip); the director path keeps its own [wan] values.
+max_batch_clips = 7                       # clips per ComfyUI batch at the take size: measured 2026-11-26, 13 clips at 704x400 took 654 s in 7+6 vs 790 s in 10+3 (a 10-clip batch at this size runs out of room and slows down)
 wan_sizes = { "16:9" = [704, 400], "9:16" = [400, 704], "1:1" = [528, 528] }      # clip size per aspect ratio (multiples of 16). Owner 2026-11-25: 704x400 at 4 steps, faces fine; 7 clips 302 s vs 470 s at 832x480 (3 steps saved only 42 s more and weakens motion: kept 4). 1:1 has the same pixel count.
 wan_steps = 4
 plan_temperature = 0.15                   # the takes planner's temperature. Measured 2026-11-24 on one request, 8 plans each: at 0.4 half the plans did not ask for a wide full-body first picture and only 88% said walking; at 0.15 all did, and the picture texts were more alike (similarity 0.64 vs 0.43)
