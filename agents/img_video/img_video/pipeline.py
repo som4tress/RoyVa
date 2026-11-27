@@ -165,6 +165,12 @@ def _images(job, cfg, caps, source):
             prompt = ", ".join(part for part in (p["prompt"], cfg["policy"].get("image_text")) if part); seed = int(fingerprint([job.id, "portrait", p["number"]]), 16) % 2**31
             pw, ph = sheet_size(w, h) if p.get("sheet") else (w, h)
             png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, seed); render += secs
+            if p.get("check"):                                          # a place picture: a complete scene, never an object alone on a plain background; redrawn once when the check says no
+                try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": f"{p['check']}, the complete place as a full scene (not a plain or white background, not an object alone)"})
+                except Exception as e: ok, problems = True, []; job.log(f"  place picture {p['number']}: check skipped ({str(e)[:80]})")      # noqa: BLE001
+                if not ok:
+                    job.log(f"  place picture {p['number']}: " + "; ".join(problems)[:160] + " (redrawn once)")
+                    png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, int(fingerprint([job.id, "portrait", p["number"], 1]), 16) % 2**31); render += secs
             (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
     replaced = {}; cleans = sorted(getattr(source, "cleans", None) or [], key=lambda c: c["number"])
     if cleans:                                                          # a photo of an animal or thing is redrawn alone on a plain background first; that picture replaces the photo as the reference (a failure keeps the photo: the job goes on)
@@ -196,20 +202,23 @@ def _images(job, cfg, caps, source):
         return extra
 
     for i, x in source.items():
-        if x.get("continues") and pending and pending[0] == i - 1: render += finish(*pending); pending = None          # a continuing shot copies the picture before it: that picture must be final
+        if (x.get("continues") or x.get("prev")) and pending and pending[0] == i - 1: render += finish(*pending); pending = None          # a continuing shot copies the picture before it: that picture must be final
         if x.get("continues") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file():          # a shot that continues the one before has no picture of its own: its clip goes on from the take's first picture
             shutil.copyfile(job.dir / "images" / f"{i - 1:02d}.png", job.dir / "images" / f"{i:02d}.png"); job.log(f"  image {i}/{n}: continues shot {i - 1} (not drawn)"); progress.update(pictures_done=i, pictures_total=n); continue
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
             if local or comfy.backend(cfg["comfy"]) != "qwen-image-21": raise comfy.ComfyError("reference photos need the qwen-image-21 picture backend on the 3090")
             ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
+        prev_name = None
+        if x.get("prev") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file() and not local and comfy.backend(cfg["comfy"]) == "qwen-image-21":      # picture chain: the previous shot's final picture is the last reference
+            prev_name = comfy.upload(base, (job.dir / "images" / f"{i - 1:02d}.png").read_bytes(), f"prev_{job.id[:24]}_{i - 1:02d}.png")
         cur, tries = x["image_prompt"], []
         pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and (bool(x.get("refs")) or bool((x.get("expect") or {}).get("all"))) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
         retries = (max(int(pc.get("picture_check_retries", 1)), 2) if video.take_quality(cfg) and req.get("video") else int(pc.get("picture_check_retries", 1))) if narrow else (ver["retries"] if ver["enabled"] else 0)      # take quality: 2 redraws (the take path's measured setting)
-        def draw(attempt, x=x, i=i, cur=cur):
+        def draw(attempt, x=x, i=i, cur=cur, prev_name=prev_name):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
             seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
-            png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": [ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)]} if x.get("refs") else {}))
+            png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": ([ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)] if x.get("refs") else []) + ([prev_name] if prev_name else [])} if x.get("refs") or prev_name else {}))
             (job.dir / "images" / f"{i:02d}.png").write_bytes(png); job.log(f"  image {i}/{n} in {secs:.1f}s: {x['topic'][:70]}" + (f" (attempt {attempt + 1})" if attempt else "")); progress.update(pictures_done=i, pictures_total=n)
             return png, secs
         if narrow and pipelined:                                            # take quality: the first draw's check runs on this machine while the 3090 draws the next picture; a failed check is redrawn when it is collected

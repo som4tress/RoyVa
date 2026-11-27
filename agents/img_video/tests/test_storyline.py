@@ -62,11 +62,27 @@ class Resilience(unittest.TestCase):
         self.assertIn("jump two shot sizes", asked[0]); self.assertEqual(out["shots"][1]["size"], "close")              # asked once, then the answer stands
 
     def test_each_place_used_twice_gets_one_empty_picture_and_its_shots_carry_it_and_are_checked_against_the_storyline(self):
-        dr, it, seen = run()
+        off = copy.deepcopy(CFG); off["director"]["picture_chain"] = False
+        dr, it, seen = run(cfg=off)
         self.assertEqual([x["refs"][-1] for x in it["items"]], [x["number"] for x in it["portraits"] if x["id"] == "place_track"] * 2)
         place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("No people and no animals", place["prompt"]); self.assertIn("oak halfway", place["prompt"])
         e = it["items"][1]["expect"]; self.assertEqual(e["place"], "race track"); self.assertIn("Behind them: the oak trunk", e["pose"]); self.assertIn("Shot size: medium", e["pose"])
         self.assertIn("Reference image", it["items"][0]["image_prompt"])
+
+
+class PictureChain(unittest.TestCase):
+    def test_a_shot_in_the_same_place_is_drawn_from_the_previous_picture_without_portraits_or_place_picture(self):
+        on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True
+        dr, it, seen = run(cfg=on); a, b = it["items"]
+        self.assertNotIn("prev", a); self.assertTrue(a.get("refs"))                                    # the first shot of a place: its portraits / place picture as before
+        self.assertTrue(b.get("prev")); self.assertNotIn("refs", b)                                    # drawn portraits and the place picture left out: only the previous picture
+        self.assertIn("Reference image 1 is the previous moment of this same scene", b["image_prompt"]); self.assertTrue(b["expect"]["all"])
+        place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("never a plain or white background", place["prompt"]); self.assertEqual(place["check"], "race track")
+
+    def test_a_new_place_is_not_chained(self):
+        on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True; st = copy.deepcopy(STORY)
+        st["places"].append({"id": "lane", "name": "lane", "layout": "a lane"}); st["shots"][1]["place"] = "lane"
+        dr, it, seen = run(story=st, cfg=on); self.assertFalse(any(x.get("prev") for x in it["items"]))
 
 
 class OneCamera(unittest.TestCase):

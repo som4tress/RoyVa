@@ -122,4 +122,13 @@ class Stage(unittest.TestCase):
         self.assertEqual([c[1].get("refs") for c in calls[2:]], [[uploads[0][0], uploads[1][0]], [uploads[1][0]]])
 
 
+    def test_a_chained_shot_gets_the_previous_final_picture_as_its_last_reference(self):
+        from test_portraits import PictureStage
+        run_images = PictureStage.run_images.__get__(PictureStage())
+        port = [{"number": 1, "id": "m", "name": "Maya", "prompt": "Maya: tall, red coat. Plain studio background"}]
+        items = [{"topic": "a", "caption": "c", "image_prompt": "s1", "refs": [1]}, {"topic": "b", "caption": "c", "image_prompt": "s2", "prev": True}]
+        calls, uploads, files, err = run_images(items, port); self.assertIsNone(err)
+        prev = [u for u in uploads if u[0].startswith("prev_")]; self.assertEqual(len(prev), 1); self.assertEqual(prev[0][1], calls[1][0] and b"PNG-2")      # the first shot's picture (2nd generate call)
+        self.assertEqual(calls[2][1].get("refs"), [prev[0][0]])
+
 if __name__ == "__main__": unittest.main()
