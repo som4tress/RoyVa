@@ -77,6 +77,9 @@ for set in "${@:-5b}"; do
       get $R/audio_encoders/wav2vec2_large_english_fp16.safetensors audio_encoders wav2vec2_large_english_fp16.safetensors
       get $R/vae/wan_2.1_vae.safetensors vae wan_2.1_vae.safetensors
       get $R/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors loras wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors ;;
+  qwen-edit) QE=https://huggingface.co/Comfy-Org/Qwen-Image-Edit/resolve/main/split_files      # Qwen-Image-Edit 2511 (20B, Apache-2.0): the only open model with per-reference binding ("Picture 1/2/3"), for placing fixed characters into a drawn plate
+      get $QE/diffusion_models/qwen_image_edit_2511_int8_convrot.safetensors diffusion_models qwen_image_edit_2511_int8_convrot.safetensors
+      get https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors vae qwen_image_vae.safetensors ;;
   flux2) get https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors diffusion_models flux-2-klein-4b-fp8.safetensors
       get https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors text_encoders qwen_3_4b.safetensors
       get https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors vae flux2-vae.safetensors ;;
