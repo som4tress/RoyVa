@@ -708,7 +708,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
     for k, sh in enumerate(an["shot_list"][:n], 1):
         t_shot = time.time()
         stl = (an.get("storyline") or {}).get("shots") or []; set_no = set_all or ((place_nos or {}).get(stl[k - 1]["place"]) if len(stl) >= k else None)       # take quality: this shot's place picture is its room reference
-        chain_k = pchain and k > 1 and len(stl) >= k and stl[k - 1]["place"] == stl[k - 2]["place"] and not sh.get("continues"); chained = False      # picture chain: the same place as the shot before
+        chain_k = pchain and k > 1 and len(stl) >= k and stl[k - 1]["place"] == stl[k - 2]["place"] and stl[k - 1].get("size") == stl[k - 2].get("size") and not sh.get("continues"); chained = False      # a new place or a new shot size: drawn on its own (place picture + portraits), so the framing can change      # picture chain: the same place as the shot before
         ids = [i for i in sh.get("characters", []) if i in names]
         for pass_ in (1, 2):                                           # a second pass only when the scene shows a cast member the shot did not list: they come with their description and reference, or the picture model invents them
             order, labels = select_refs(cast, ids, k, max_refs)       # the photos of the people in THIS picture: as few as cover them
@@ -718,7 +718,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 chained = len(g_order) < max_refs
                 if chained:
                     order, labels = g_order, g_labels; clause_ref = ref_clause(gated, ids) if labels else ""
-                    prev_clause = PREV_REF.format(k=len(order) + 1); clause_ref = f"{clause_ref} {prev_clause}" if clause_ref else prev_clause
+                    prev_clause = PREV_REF.format(k=len(order) + 1) + (f" The change: {cut_clause(stl[k - 1]['change'], 120).rstrip('. ')}." if stl[k - 1].get("change") else ""); clause_ref = f"{clause_ref} {prev_clause}" if clause_ref else prev_clause
             if not chained: order, clause_ref = with_set(order, clause_ref, set_no, max_refs, "room" if set_all else "place")                  # a fixed set: the room is one more reference
             people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]       # a subject's words are decided once for the video: every shot says the same
             line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
@@ -905,12 +905,14 @@ STORYLINE_ASK = ("Write the STORYLINE of the whole piece before any shot is writ
                  "Return JSON {{\"camera\": the ONE camera angle used in every shot (for example eye level from the side, slightly ahead of the subjects), unless the request itself asks for different angles, \"places\": [{{\"id\": a short handle, \"name\": its name, \"layout\": where the fixed things stand in it, in one sentence (paths, buildings, furniture, the goal), the same every time it is shown}}], "
                  "\"shots\": [exactly {n} entries in order, {{\"place\": a place id, \"what\": what happens in this shot, one sentence, \"state\": how things stand in this shot: who is in frame and where each one is, "
                  "which way they face and in what condition, and where the fixed things are, \"characters\": [the ids of the characters in frame], \"change\": what changes from the shot before (at most two of: a neighbouring place, the camera, the next step of the action), "
-                 "\"size\": the shot size, one of wide, medium, close, \"camera\": \"same\" (the one camera angle above; it may track the subjects), or another angle only when the request itself asks for it, \"background\": what is visible behind the subjects in this framing, from the place layout (the landmarks, the goal, the other characters there)}}]}}.\n"
+                 "\"size\": the shot size, one of wide, medium, close, \"camera\": \"same\" (the one camera angle above; it may track the subjects), or another angle only when the request itself asks for it, \"background\": what is visible behind the subjects in this framing, from the place layout (the landmarks, the goal, the other characters there), \"world\": {{every cast id and every recurring object: {{\"at\": the place id where it is during this shot, in frame or not, \"condition\": its condition in a few words (awake, asleep, running, intact, broken)}}}}, \"moves\": [the ids of the characters or objects that go to another place in this shot]}}]}}.\n"
                  "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; every shot shows the lead (and the people from the attached photos), "
                  "the other characters only when the shot needs them; a shot without any character only when the request itself asks for scenery; "
                  "carry everything that does not change over to the next shot unchanged (positions, clothes, props, light, time); keep the direction of travel and the place layouts fixed; "
                  "keep the one camera angle in every shot unless the request asks for different angles (a new angle is a new chance to distort people); if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back); "
-                 "a closer shot still shows behind the subjects what the layout puts there.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
+                 "a closer shot still shows behind the subjects what the layout puts there; "
+                 "the world is one state that each shot changes by its own event only: every character and object keeps its place and condition from the shot before (asleep, waiting, fallen behind, intact) until a shot changes it, "
+                 "and a shot takes place where its characters are: nobody acts, wakes or arrives in a place they are not.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
 
 
 def storyline(cfg, req, p, an, dec, n, log=None):
@@ -923,6 +925,8 @@ def storyline(cfg, req, p, an, dec, n, log=None):
         sizes = [SIZES.get(str(x.get("size") or "").strip().lower()) for x in o["shots"][:n]]
         jumps = [k + 2 for k in range(n - 1) if sizes[k] is not None and sizes[k + 1] is not None and abs(sizes[k + 1] - sizes[k]) > 1]
         if jumps and "size" not in asked: asked.add("size"); return f"shots {', '.join(map(str, jumps))} jump two shot sizes from the shot before (wide to close or back): change the sizes so that neighbouring shots differ by at most one step"
+        bad = world_errors(o["shots"][:n], ids)
+        if bad and "world" not in asked: asked.add("world"); return "the world state does not hold together: " + "; ".join(bad[:6]) + ". Fix the places, the shots or the moves so that everything stays where it was until a shot moves it, and each shot takes place where its characters are"
         return None
     try:
         o = llm.ask_json(cfg["llm"], "You are the film director writing the storyline and continuity of a short video before it is shot.",
@@ -938,7 +942,8 @@ def storyline(cfg, req, p, an, dec, n, log=None):
     shots = []
     for x in o["shots"][:n]:
         shots.append({"place": str(x.get("place") or ""), **{f: " ".join(str(x.get(f) or "").split())[:400] for f in ("what", "state", "change", "camera", "background")}, "size": str(x.get("size") or "").strip().lower()[:10],
-                      "characters": [i for i in (x.get("characters") if isinstance(x.get("characters"), list) else []) if i in ids]})
+                      "characters": [i for i in (x.get("characters") if isinstance(x.get("characters"), list) else []) if i in ids],
+                      **({"world": {str(i)[:40]: {"at": str(v.get("at") or "")[:40], "condition": " ".join(str(v.get("condition") or "").split())[:60]} for i, v in list(x["world"].items())[:8] if isinstance(v, dict)}} if isinstance(x.get("world"), dict) else {})})
     cam = " ".join(str(o.get("camera") or "").split())[:160]
     for x in shots:
         if cam and (not x["camera"] or x["camera"].lower().startswith("same")): x["camera"] = cam            # one camera angle for the piece
@@ -947,6 +952,21 @@ def storyline(cfg, req, p, an, dec, n, log=None):
 
 
 SIZES = {"wide": 0, "medium": 1, "close": 2}
+
+
+def world_errors(shots, ids):
+    """[director] take_quality: the storyline's world state, shot by shot: a character in frame is at the shot's place, and a character or object changes place only in a shot that moves it. Shots without "world" are not judged."""
+    bad, last = [], {}
+    for k, x in enumerate(shots, 1):
+        w = x.get("world") if isinstance(x.get("world"), dict) else None
+        if not w: continue
+        at = {str(c): str(v.get("at")) for c, v in w.items() if isinstance(v, dict) and v.get("at")}; moves = {str(m) for m in (x.get("moves") if isinstance(x.get("moves"), list) else [])}
+        for c in (x.get("characters") if isinstance(x.get("characters"), list) else []):
+            if c in ids and at.get(c) and at[c] != x.get("place"): bad.append(f"shot {k}: {c} is in frame but is at {at[c]}, not at {x.get('place')}")
+        for c, pl in at.items():
+            if c in last and last[c] != pl and c not in moves: bad.append(f"shot {k}: {c} is at {pl} but was at {last[c]} and nothing moved it")
+            last[c] = pl
+    return bad
 PLACE_REF = ("This shot's place is shown in a reference picture (drawn once, empty): keep its layout and landmarks; the setting names the same place in the same words, and only the camera and the subjects change. ")
 
 
@@ -968,7 +988,7 @@ def place_masters(cfg, an, dec, taken, n):
         num = taken + len(out) + 1; nos[pid] = num
         out.append({"number": num, "id": f"place_{pid}", "name": pl.get("name") or pid, "set": True,
                     "prompt": f"{pl.get('name') or pid}, the complete scene: {pl['layout'].rstrip('. ')}. The whole place fills the frame, with its ground, its surroundings and its sky or walls; never a plain or white background, never an object alone. "
-                              f"No people and no animals. Wide view, soft even light, sharp focus" + (f", {look}" if look else ""), "check": pl.get("name") or pid})
+                              f"No people and no animals. Wide view, soft even light, sharp focus" + (f", {look}" if look else ""), "check": pl.get("name") or pid, "empty": True})
     return out, nos
 
 
@@ -976,7 +996,8 @@ def storyline_note(st, k):
     """[director] take_quality: what shot k (1-based) is written from: the shot before, this shot, the place layout, and the next shot's event (not to be shown yet)."""
     if not st: return ""
     def one(x): pl = st["places"].get(x["place"], {}); return (f"{x['what']} State: {x['state']} Place: {pl.get('name', x['place'])} ({pl.get('layout', '')}). Shot size: {x.get('size') or '-'}; camera: {x['camera']}."
-                                                                 + (f" Behind the subjects: {x['background']}." if x.get("background") else ""))
+                                                                 + (f" Behind the subjects: {x['background']}." if x.get("background") else "")
+                                                                 + (" The world now: " + "; ".join(f"{c} at {(st['places'].get(v['at']) or {}).get('name', v['at'])}" + (f", {v['condition']}" if v.get("condition") else "") for c, v in x["world"].items()) + "." if x.get("world") else ""))
     cur = st["shots"][k - 1]; prev = st["shots"][k - 2] if k > 1 else None; nxt = st["shots"][k] if k < len(st["shots"]) else None
     return ("STORYLINE. " + (f"The shot before: {one(prev)} " if prev else "") + f"THIS SHOT: {one(cur)} " + (f"Change from the shot before: {cur['change']}. " if prev and cur.get("change") else "")
             + (f"The next shot will show: {nxt['what']} Do not show that yet. " if nxt else "")

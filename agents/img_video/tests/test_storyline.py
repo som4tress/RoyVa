@@ -72,17 +72,41 @@ class Resilience(unittest.TestCase):
 
 class PictureChain(unittest.TestCase):
     def test_a_shot_in_the_same_place_is_drawn_from_the_previous_picture_without_portraits_or_place_picture(self):
-        on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True
-        dr, it, seen = run(cfg=on); a, b = it["items"]
+        on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True; st = copy.deepcopy(STORY); st["shots"][1]["size"] = "wide"
+        dr, it, seen = run(story=st, cfg=on); a, b = it["items"]
         self.assertNotIn("prev", a); self.assertTrue(a.get("refs"))                                    # the first shot of a place: its portraits / place picture as before
         self.assertTrue(b.get("prev")); self.assertNotIn("refs", b)                                    # drawn portraits and the place picture left out: only the previous picture
-        self.assertIn("Reference image 1 is the previous moment of this same scene", b["image_prompt"]); self.assertTrue(b["expect"]["all"])
-        place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("never a plain or white background", place["prompt"]); self.assertEqual(place["check"], "race track")
+        self.assertIn("Reference image 1 is the previous moment of this same scene", b["image_prompt"]); self.assertIn("The change: the action.", b["image_prompt"]); self.assertTrue(b["expect"]["all"])
+        place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("never a plain or white background", place["prompt"]); self.assertEqual(place["check"], "race track"); self.assertTrue(place["empty"])
+
+    def test_a_new_shot_size_is_drawn_on_its_own_so_the_framing_can_change(self):
+        on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True
+        dr, it, seen = run(cfg=on); self.assertFalse(any(x.get("prev") for x in it["items"]))      # wide -> medium
 
     def test_a_new_place_is_not_chained(self):
         on = copy.deepcopy(CFG); on["director"]["picture_chain"] = True; st = copy.deepcopy(STORY)
         st["places"].append({"id": "lane", "name": "lane", "layout": "a lane"}); st["shots"][1]["place"] = "lane"
         dr, it, seen = run(story=st, cfg=on); self.assertFalse(any(x.get("prev") for x in it["items"]))
+
+
+class World(unittest.TestCase):
+    IDS = {"rabbit", "turtle"}
+    def shot(self, place, chars, world, moves=()): return {"place": place, "characters": chars, "world": {c: {"at": v, "condition": ""} for c, v in world.items()}, "moves": list(moves)}
+
+    def test_a_character_acts_only_where_it_is_and_stays_until_moved(self):
+        good = [self.shot("start", ["rabbit", "turtle"], {"rabbit": "start", "turtle": "start"}), self.shot("oak", ["rabbit"], {"rabbit": "oak", "turtle": "start"}, ["rabbit"]),
+                self.shot("finish", ["turtle"], {"rabbit": "oak", "turtle": "finish"}, ["turtle"])]
+        self.assertEqual(director.world_errors(good, self.IDS), [])
+        wakes = good + [self.shot("finish", ["rabbit"], {"rabbit": "finish", "turtle": "finish"})]          # the sleeping rabbit wakes at the finish: it never went there
+        errs = director.world_errors(wakes, self.IDS); self.assertEqual(len(errs), 1); self.assertIn("shot 4: rabbit is at finish but was at oak", errs[0])
+        self.assertIn("in frame but is at oak", director.world_errors([self.shot("finish", ["rabbit"], {"rabbit": "oak"})], self.IDS)[0])
+
+    def test_a_storyline_without_a_world_is_not_judged(self):
+        self.assertEqual(director.world_errors(STORY["shots"], {"harry", "ginny"}), [])
+
+    def test_the_world_is_shown_to_the_shot_writer(self):
+        st = copy.deepcopy(STORY); st["shots"][1]["world"] = {"harry": {"at": "track", "condition": "asleep"}}
+        dr, it, seen = run(story=st); u = [u for s2, u in seen if "ONE shot" in s2][1]; self.assertIn("The world now: harry at race track, asleep.", u)
 
 
 class OneCamera(unittest.TestCase):

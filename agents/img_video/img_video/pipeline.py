@@ -165,12 +165,12 @@ def _images(job, cfg, caps, source):
             prompt = ", ".join(part for part in (p["prompt"], cfg["policy"].get("image_text")) if part); seed = int(fingerprint([job.id, "portrait", p["number"]]), 16) % 2**31
             pw, ph = sheet_size(w, h) if p.get("sheet") else (w, h)
             png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, seed); render += secs
-            if p.get("check"):                                          # a place picture: a complete scene, never an object alone on a plain background; redrawn once when the check says no
-                try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": f"{p['check']}, the complete place as a full scene (not a plain or white background, not an object alone)"})
-                except Exception as e: ok, problems = True, []; job.log(f"  place picture {p['number']}: check skipped ({str(e)[:80]})")      # noqa: BLE001
-                if not ok:
-                    job.log(f"  place picture {p['number']}: " + "; ".join(problems)[:160] + " (redrawn once)")
-                    png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, int(fingerprint([job.id, "portrait", p["number"], 1]), 16) % 2**31); render += secs
+            for attempt in range(1, 3) if p.get("check") else ():        # a place picture: a complete, empty scene (no people or animals, never an object alone on a plain background); redrawn up to twice
+                try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": p["check"], **({"empty": True} if p.get("empty") else {})})
+                except Exception as e: job.log(f"  place picture {p['number']}: check skipped ({str(e)[:80]})"); break      # noqa: BLE001
+                if ok: break
+                job.log(f"  place picture {p['number']}: " + "; ".join(problems)[:160] + " (redrawn)")
+                png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, int(fingerprint([job.id, "portrait", p["number"], attempt]), 16) % 2**31); render += secs
             (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
     replaced = {}; cleans = sorted(getattr(source, "cleans", None) or [], key=lambda c: c["number"])
     if cleans:                                                          # a photo of an animal or thing is redrawn alone on a plain background first; that picture replaces the photo as the reference (a failure keeps the photo: the job goes on)
