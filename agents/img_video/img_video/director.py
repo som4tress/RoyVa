@@ -111,10 +111,10 @@ def with_set(order, clause, set_no, max_refs=2, what="room"):
     return order + [set_no], (clause + " " + room if clause else room)
 
 
-def picture_expect(by_id, ids, setting):
+def picture_expect(by_id, ids, setting, wears=False):
     """What the narrow picture check looks for in a picture that carries reference images: the place (the first part of the setting) and each recurring subject in it (their name and a few words of their look)."""
     items = compose.items_of(setting); place = " ".join((items[0] if items else setting).split())[:160]
-    subs = [{"name": by_id[i]["name"], "look": " ".join(by_id[i].get("appearance", "").split()[:8])} for i in ids if i in by_id]
+    subs = [{"name": by_id[i]["name"], "look": " ".join(by_id[i].get("appearance", "").split()[:8]), **({"wears": " ".join(by_id[i].get("appearance", "").split())[:300]} if wears and by_id[i].get("appearance") else {})} for i in ids if i in by_id]       # take quality: the whole look is checked (2026-11-27: gloves in the prompt, bare hands in 3 of 4 pictures)
     return {"place": place, **({"subjects": subs} if subs else {})}
 
 
@@ -773,7 +773,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             elif log: log(f"  shot {k}: the fixed object words did not fit and were left out")
         if not composed and clause_ref and (set_no or chained): composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {}), **(storyline_expect(an["storyline"], k) if chain_on and an.get("storyline") else ({"pose": o["scene"]["subject"]} if chain_on and an.get("pace") == "action" else {})), **({"all": True} if chain_on and an.get("storyline") else {})}} if (order or (chain_on and an.get("storyline"))) and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"], wears=chain_on), **({"facing": facing} if facing else {}), **(storyline_expect(an["storyline"], k) if chain_on and an.get("storyline") else ({"pose": o["scene"]["subject"]} if chain_on and an.get("pace") == "action" else {})), **({"all": True} if chain_on and an.get("storyline") else {})}} if (order or (chain_on and an.get("storyline"))) and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         if chained: out[-1]["prev"] = True                              # picture chain: the pipeline adds the previous shot's final picture as the last reference
         if sh.get("continues"):                                        # no picture of its own: the clip goes on from the take's first picture
             for k2 in ("refs", "expect"): out[-1].pop(k2, None)

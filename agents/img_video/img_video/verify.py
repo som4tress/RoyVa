@@ -33,6 +33,8 @@ PICTURE_ASK = ('Look at this picture and answer about it only.\nExpected place: 
                'Return JSON {{"place_ok": true or false (false when the background is a plain studio backdrop, a blank wall, or an interior that does not fit the expected place; true when it fits), {counts}}}.')
 
 
+WEARS_ASK = (' Also add "wears_ok": true when every subject visibly wears every item listed for them (an item hidden by the framing counts as fine), false when a visible item is missing or different (bare hands where gloves are listed, a glove on one hand only, another colour; a pair such as gloves or boots must be on both sides), '
+             'and "missing": the missing or different items, in a few words. Listed: {items}.')
 EMPTY_ASK = (' Also add to the JSON "nobody": true when there are no people and no animals anywhere in the picture (false when there is any), '
              '"full_scene": true when the picture is a complete scene that fills the frame with ground and surroundings (false for a plain, white or blank background, or an object standing alone).')
 
@@ -78,12 +80,15 @@ def check_picture(c, png, expect):
                              counts=('"counts": {' + ", ".join(f'"{s["name"]}": how many times they appear' for s in subs) + "}") if subs else '"counts": {}')
     if expect.get("pose"): ask += POSE_ASK.format(desc=str(expect["pose"])[:400])
     if expect.get("empty"): ask += EMPTY_ASK
+    wears = [x for x in subs if x.get("wears")]
+    if wears: ask += WEARS_ASK.format(items="; ".join(f"{x['name']}: {x['wears']}" for x in wears))
     facing = [f for f in expect.get("facing") or [] if f.get("name")]                     # the first picture of a chained take: each photographed subject shows its identity
     if facing: ask += FACING_ASK.format(parts="; ".join(f"the {f.get('part', 'face')} of {f['name']}" for f in facing))
     try: o = json.loads(llm.ask_about_image(c, png, ask, max_tokens=200, json_mode=True))
     except ValueError: return True, []
     if not isinstance(o, dict): return True, []
     problems = []
+    if wears and o.get("wears_ok") is False: problems.append("a subject's clothes or details do not match their description" + (f" ({str(o.get('missing'))[:80]})" if o.get("missing") else ""))
     if expect.get("empty") and o.get("nobody") is False: problems.append("people or animals are in a picture that must be empty")
     if expect.get("empty") and o.get("full_scene") is False: problems.append("not a complete scene (a plain or white background, or an object alone)")
     if o.get("place_ok") is False: problems.append(f"the background does not fit the place ({expect['place'][:80]})")
