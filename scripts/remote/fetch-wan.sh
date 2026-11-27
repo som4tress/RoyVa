@@ -79,7 +79,9 @@ for set in "${@:-5b}"; do
       get $R/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors loras wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors ;;
   qwen-edit) QE=https://huggingface.co/Comfy-Org/Qwen-Image-Edit/resolve/main/split_files      # Qwen-Image-Edit 2511 (20B, Apache-2.0): the only open model with per-reference binding ("Picture 1/2/3"), for placing fixed characters into a drawn plate
       get $QE/diffusion_models/qwen_image_edit_2511_int8_convrot.safetensors diffusion_models qwen_image_edit_2511_int8_convrot.safetensors
-      get https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors vae qwen_image_vae.safetensors ;;
+      get https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors vae qwen_image_vae.safetensors
+      QL=https://huggingface.co/lightx2v/Qwen-Image-Lightning/resolve/main                      # 4-step distill LoRA: published for Edit 2509 (none for 2511); we test whether it loads onto 2511
+      get $QL/Qwen-Image-Edit-2509/Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors loras Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors ;;
   flux2) get https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors diffusion_models flux-2-klein-4b-fp8.safetensors
       get https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors text_encoders qwen_3_4b.safetensors
       get https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors vae flux2-vae.safetensors ;;
