@@ -75,14 +75,19 @@ class LineFill(unittest.TestCase):
 
 
 class Direction(unittest.TestCase):
-    def run_direct(self, pace):
+    def run_direct(self, pace, goal=""):
         seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             o = base(c, system, user, temperature, max_tokens, check, attempts)
-            return dict(o, pace=pace) if "before anything is drawn. First" in system else o
+            return dict(o, pace=pace, goal=goal) if "before anything is drawn. First" in system else o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
             director.direct(job, CFG, CAPS); return [u for s, u in seen if "fixing every open detail" in s][0], [u for s, u in seen if "ONE shot" in s]
+
+    def test_a_goal_is_fixed_only_when_the_request_travels_toward_one(self):
+        dec, shots = self.run_direct("action", "the finish line"); self.assertIn("toward a goal (the finish line)", dec); self.assertTrue(all("The goal (the finish line)" in u for u in shots))
+        dec, shots = self.run_direct("action", ""); self.assertIn(director.DIRECTION_DECISION, dec); self.assertNotIn("toward a goal", dec); self.assertFalse(any("The goal (" in u for u in shots))       # a stroll: one direction, no goal
+        dec, shots = self.run_direct("presenting", "the finish line"); self.assertNotIn("toward a goal", dec)          # a goal only means something when the pace is action
 
     def test_only_a_travelling_piece_decides_a_direction_and_its_shots_keep_it(self):
         dec, shots = self.run_direct("action"); self.assertIn(director.DIRECTION_DECISION, dec); self.assertTrue(all("direction of travel fixed in the decisions" in u for u in shots))
