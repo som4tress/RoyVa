@@ -25,8 +25,8 @@ class SingleTests(unittest.TestCase):
         seen = []
         with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "generate_image", side_effect=lambda b, c, p, w, h, s: seen.append(p) or (b"PNG", 3.0)), \
              mock.patch.object(llm, "ask_json", return_value={"prompt": "a short version"}):
-            r = self.run_it("very long " * 300)
-        self.assertEqual((r["method"], seen), ("rewrite", ["a short version"])); self.assertGreater(r["original_chars"], 2000)
+            r = self.run_it("very long " * 700)
+        self.assertEqual((r["method"], seen), ("rewrite", ["a short version"])); self.assertGreater(r["original_chars"], 5000)
 
     def test_an_unreachable_3090_falls_back_to_this_machines_gpu(self):
         with mock.patch.object(comfy, "preflight", side_effect=comfy.ComfyError("down")), mock.patch.object(local_sd, "preflight"), \

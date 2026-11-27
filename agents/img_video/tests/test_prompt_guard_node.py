@@ -27,7 +27,7 @@ class ServerGuardTests(unittest.TestCase):
                 self.assertEqual(g.on_prompt(weird), weird)                       # a malformed submission is passed on untouched, never an exception
             g.LOG = "/nonexistent-dir/x.jsonl"; self.assertLessEqual(len(g.on_prompt({"prompt": self.graph()})["prompt"]["1"]["inputs"]["text"]), g.MAX_CHARS)       # a log failure does not stop the cut
 
-    def test_the_default_ceiling_is_1000_the_owner_confirmed_cap(self): self.assertEqual(g.MAX_CHARS, 1000)       # a plain ComfyUI restart must not bring back 500 (2026-11-25)
+    def test_the_default_ceiling_is_5000_the_owner_confirmed_cap(self): self.assertEqual(g.MAX_CHARS, 5000)       # a plain ComfyUI restart must not bring back a lower cap (500 on 2026-11-25; 5000 since 2026-11-26)
 
 
 if __name__ == "__main__":

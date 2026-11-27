@@ -1,4 +1,4 @@
-"""ComfyUI custom node with NO nodes: only a hook. No string input of any graph submitted to this ComfyUI may be longer than MAX_CHARS (default 1000): it is cut at a word boundary before the graph is queued, whoever sent it
+"""ComfyUI custom node with NO nodes: only a hook. No string input of any graph submitted to this ComfyUI may be longer than MAX_CHARS (default 5000): it is cut at a word boundary before the graph is queued, whoever sent it
 (RoyVa's agent, a script, ComfyUI's own web page). Every submitted text-encoder input and every string over 100 characters is recorded in <log dir>/prompt_guard.jsonl.
 Why: on 2026-11-17 the 3090 box reset abruptly six times during picture generation, four of them with prompts of 1,000-1,500 characters. Client-side guards cannot cover a client nobody wrote yet; this one sits at the server.
 ComfyUI swallows errors raised by an on-prompt handler (the graph then goes through untrimmed), so the handler never raises, and prompt-guard-verify.sh proves after every restart that it is really active.
@@ -8,7 +8,7 @@ import logging
 import os
 import time
 
-MAX_CHARS = int(os.environ.get("COMFY_MAX_PROMPT_CHARS", "1000"))      # the owner-confirmed cap (2026-11-25); was 500, which every plain ComfyUI restart silently brought back
+MAX_CHARS = int(os.environ.get("COMFY_MAX_PROMPT_CHARS", "5000"))      # the owner-confirmed cap (2026-11-26: 1000-4000 ramp, no trip); 1000 on 2026-11-25; was 500, which every plain ComfyUI restart silently brought back
 LOG = os.path.join(os.environ.get("COMFY_PROMPT_GUARD_LOG_DIR", "/data"), "prompt_guard.jsonl")
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
