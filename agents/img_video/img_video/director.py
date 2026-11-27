@@ -132,7 +132,7 @@ def portrait_subjects(cfg, req, an, dec, n):
     uses = collections.Counter(i for sh in an.get("shot_list", [])[:n] for i in (sh.get("characters") or []))
     cand = [c for c in dec.get("cast") or [] if not c.get("photo") and uses[c["id"]] >= 2 and c.get("appearance")]
     cand = sorted(cand, key=lambda c: -uses[c["id"]])[:max(0, int(pc.get("max_portraits", 4)))]
-    sheet = pc.get("portrait_layout", "separate") == "sheet" and not (req.get("video") and video.take_quality(cfg))       # take quality: one portrait each, so a shot with one character never gets the other from a shared sheet (rabbit/turtle: both in every picture)
+    sheet = pc.get("portrait_layout", "separate") == "sheet"
     per = min(3, max(1, int(pc.get("sheet_subjects", 2)))) if sheet else 1       # "sheet": several subjects side by side in ONE reference picture; "separate": one plain portrait each
     out, look = [], dec["style"].get("look", "")
     for n, i in enumerate(range(0, len(cand), per), len(req.get("references") or []) + 1):
