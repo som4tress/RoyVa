@@ -72,3 +72,19 @@ class LineFill(unittest.TestCase):
     def test_the_minimum_fills_the_clip_at_the_voice_speeds_we_allow(self):
         rate = 18.2; budget = video.narration_budget(CAPS, stitched=True); low = int(budget * director.FILL) / rate
         self.assertGreaterEqual(low / video.MIN_TEMPO + video.STITCH_GAP, video.clip_seconds(CAPS) - CAPS["padding"]["crossfade_seconds"] - 0.6)    # the shortest allowed line, slowed to 0.92x, nearly fills its clip
+
+
+class Direction(unittest.TestCase):
+    def run_direct(self, pace):
+        seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            o = base(c, system, user, temperature, max_tokens, check, attempts)
+            return dict(o, pace=pace) if "before anything is drawn. First" in system else o
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
+            director.direct(job, CFG, CAPS); return [u for s, u in seen if "fixing every open detail" in s][0], [u for s, u in seen if "ONE shot" in s]
+
+    def test_only_a_travelling_piece_decides_a_direction_and_its_shots_keep_it(self):
+        dec, shots = self.run_direct("action"); self.assertIn(director.DIRECTION_DECISION, dec); self.assertTrue(all("direction of travel fixed in the decisions" in u for u in shots))
+        for pace in ("presenting", "scenic", "calm"):
+            dec, shots = self.run_direct(pace); self.assertNotIn(director.DIRECTION_DECISION, dec); self.assertFalse(any("direction of travel" in u for u in shots), pace)

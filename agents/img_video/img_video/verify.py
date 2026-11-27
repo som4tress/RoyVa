@@ -58,7 +58,7 @@ def check_size(c, png, subjects, floors):
     return out
 
 
-POSE_ASK = (' Also add to the JSON "pose_ok": true when every subject is in the pose this description gives, false when someone sits, lies or stands still although the description has them moving.'
+POSE_ASK = (' Also add to the JSON "pose_ok": true when every subject is in the pose and faces and moves the way this description gives, false when someone faces or moves the opposite way, sits, lies or stands still although the description has them moving.'
             ' Also add "size_ok": true when the subjects have plausible real-world sizes next to each other, false when one is clearly far too large or too small next to another (an animal far larger than a person).'
             ' Description: {desc}')
 
@@ -81,7 +81,7 @@ def check_picture(c, png, expect):
     problems = []
     if o.get("place_ok") is False: problems.append(f"the background does not fit the place ({expect['place'][:80]})")
     if expect.get("pose") and o.get("size_ok") is False: problems.append("a subject has an implausible size next to another")
-    if expect.get("pose") and o.get("pose_ok") is False: problems.append("a subject is not in the pose of the description (sitting or standing still while it should move)")
+    if expect.get("pose") and o.get("pose_ok") is False: problems.append("a subject is not in the pose or direction of the description (facing or moving the wrong way, or still while it should move)")
     if facing and o.get("facing_ok") is False: problems.append("a photographed subject is seen from behind or hidden (" + ", ".join(f["name"] for f in facing) + "): the take needs their " + "/".join(dict.fromkeys(f.get("part", "face") for f in facing)))
     counts = o.get("counts") if isinstance(o.get("counts"), dict) else {}
     for s in subs:
