@@ -60,3 +60,25 @@ class Tempo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Progression(unittest.TestCase):
+    def test_each_shot_is_written_from_the_state_before_with_its_change_and_without_showing_the_next(self):
+        sl = [{"topic": "start", "state": "Rabbit and Turtle at the start line, morning sun"}, {"topic": "sprint", "state": "Rabbit far ahead, Turtle walking behind", "change": "the action: the race starts"},
+              {"topic": "nap", "state": "Rabbit asleep under the oak tree, alone"}]
+        n = director.progression_note(sl, 2)
+        self.assertIn("In the shot before: Rabbit and Turtle at the start line", n); self.assertIn("Now: Rabbit far ahead", n); self.assertIn("What changes: the action", n); self.assertIn('"nap": do not show or say that yet', n)
+        self.assertNotIn("In the shot before", director.progression_note(sl, 1)); self.assertNotIn("do not show", director.progression_note(sl, 3))
+
+    def test_the_plan_asks_for_state_and_change_and_the_writer_and_the_check_get_them(self):
+        seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            o = base(c, system, user, temperature, max_tokens, check, attempts)
+            if "before anything is drawn. First" in system: o = dict(o, shot_list=[dict(x, state=f"state {k}", change=f"change {k}") for k, x in enumerate(o["shot_list"], 1)])
+            return o
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
+            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
+            director.direct(job, CFG, CAPS)
+        an = [u for s, u in seen if "before anything is drawn. First" in s][0]; shots = [u for s, u in seen if "ONE shot" in s]
+        self.assertIn(director.PROGRESSION_FIELD, an); self.assertIn(director.PROGRESSION_RULE, an)
+        self.assertIn("Now: state 1", shots[0]); self.assertIn("In the shot before: state 1", shots[1]); self.assertIn("What changes: change 2", shots[1])
