@@ -1,0 +1,44 @@
+"""[director] take_quality: the storyline - the whole piece written once; every shot is written from its own entry and the one before, holds only who the storyline puts in frame, and is checked against it."""
+import copy
+import tempfile
+import unittest
+from unittest import mock
+
+from img_video import director, llm
+from img_video.jobs import Job
+
+from test_director_cast import CAPS, CFG, TWO, make_fake
+
+STORY = {"places": [{"id": "track", "name": "race track", "layout": "dirt track left to right, oak halfway on the far side, finish posts at the right end"}],
+         "shots": [{"place": "track", "what": "Harry dashes ahead.", "state": "Harry near the oak facing right; Ginny at the start.", "characters": ["harry", "ginny"], "change": "", "camera": "wide side view"},
+                   {"place": "track", "what": "Harry sleeps under the oak.", "state": "Harry asleep under the oak, alone in frame.", "characters": ["harry"], "change": "the action", "camera": "wide side view"}]}
+
+
+def run(story=STORY, cfg=CFG):
+    seen = []; base = make_fake(TWO, [["harry", "ginny"], ["harry", "ginny"]], seen)
+    def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+        if "storyline and continuity" in system:
+            seen.append((system, user))
+            if story is None: raise llm.LLMError("no answer")
+            assert check is None or check(story) is None; return copy.deepcopy(story)
+        return base(c, system, user, temperature, max_tokens, check, attempts)
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
+        job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "t", "narrated": False}); job.write("research.json", [])
+        director.direct(job, cfg, CAPS); return job.read("direction.json"), job.read("items.json"), seen
+
+
+class Storyline(unittest.TestCase):
+    def test_each_shot_is_written_from_its_entry_and_the_one_before_and_holds_only_who_is_in_frame(self):
+        dr, it, seen = run(); shots = [u for s, u in seen if "ONE shot" in s]
+        self.assertEqual(dr["storyline"]["shots"][1]["characters"], ["harry"]); self.assertEqual(it["items"][1]["characters"], ["harry"])
+        self.assertIn("THIS SHOT: Harry dashes ahead.", shots[0]); self.assertIn("The next shot will show: Harry sleeps", shots[0])
+        self.assertIn("The shot before: Harry dashes ahead.", shots[1]); self.assertIn("THIS SHOT: Harry sleeps under the oak.", shots[1]); self.assertIn("oak halfway on the far side", shots[1])
+
+    def test_every_picture_is_checked_against_its_storyline_state(self):
+        dr, it, seen = run()
+        self.assertTrue(all(x.get("expect", {}).get("all") for x in it["items"])); self.assertEqual(it["items"][1]["expect"]["pose"], "Harry asleep under the oak, alone in frame.")
+
+    def test_without_a_storyline_or_with_the_old_director_the_shots_are_written_as_before(self):
+        dr, it, seen = run(story=None); self.assertNotIn("storyline", dr); self.assertFalse(any("STORYLINE." in u for s, u in seen if "ONE shot" in s))
+        old = copy.deepcopy(CFG); old["director"]["take_quality"] = False
+        dr, it, seen = run(cfg=old); self.assertNotIn("storyline", dr); self.assertFalse(any("storyline and continuity" in s for s, u in seen))

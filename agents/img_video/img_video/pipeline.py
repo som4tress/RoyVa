@@ -204,7 +204,7 @@ def _images(job, cfg, caps, source):
             ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
         cur, tries = x["image_prompt"], []
-        pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and bool(x.get("refs")) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
+        pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and (bool(x.get("refs")) or bool((x.get("expect") or {}).get("all"))) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
         retries = (max(int(pc.get("picture_check_retries", 1)), 2) if video.take_quality(cfg) and req.get("video") else int(pc.get("picture_check_retries", 1))) if narrow else (ver["retries"] if ver["enabled"] else 0)      # take quality: 2 redraws (the take path's measured setting)
         def draw(attempt, x=x, i=i, cur=cur):
             prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
