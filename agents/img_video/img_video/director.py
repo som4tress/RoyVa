@@ -619,7 +619,7 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
              "\"caption\" (one line in the requested tone, under 160 characters, no hashtags)")
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
 SHOT_MOTION_NATURAL = (", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, physically plausible, at natural real-time speed with the pace named (a normal walk, a brisk walk, a run); "
-                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; the camera keeps every character in frame (no tilt or pan away from them); no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
+                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; the camera keeps every character in frame (no tilt or pan away from them) and keeps the same distance and height for the whole shot (no zoom, no push-in or pull-back; it may follow the subjects sideways); no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
 CONTINUES_FIELD = (", \"continues\": true when this shot is the same continuous moment as the shot before it: the same characters in the same place and the same action simply going on, seen by the camera at the same distance and angle with everyone staying in frame (a walk that goes on, a talk that goes on); "
                    "false for the first shot and whenever the place, the people, the action, the camera angle or the shot size changes (a close-up, an over-the-shoulder view, a tilt to the sky is a new shot)")         # asked only for a video with [director] chain on
 CONTINUES_SHOT = ("This shot continues the previous shot without a cut: the video keeps the previous shot's picture and only moves on, so keep the same place and the same people in the same places, and write in motion how the same action goes on; "
@@ -909,7 +909,7 @@ STORYLINE_ASK = ("Write the STORYLINE of the whole piece before any shot is writ
                  "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; every shot shows the lead (and the people from the attached photos), "
                  "the other characters only when the shot needs them; a shot without any character only when the request itself asks for scenery; "
                  "carry everything that does not change over to the next shot unchanged (positions, clothes, props, light, time); keep the direction of travel and the place layouts fixed; "
-                 "keep the one camera angle in every shot unless the request asks for different angles (a new angle is a new chance to distort people); if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back); "
+                 "keep the one camera angle in every shot unless the request asks for different angles (a new angle is a new chance to distort people); if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back) and stays the same for several shots in a row while the same action goes on in the same place (change it when the story moves to a new moment, not every shot); "
                  "a closer shot still shows behind the subjects what the layout puts there; "
                  "the world is one state that each shot changes by its own event only: every character and object keeps its place and condition from the shot before (asleep, waiting, fallen behind, intact) until a shot changes it, "
                  "and a shot takes place where its characters are: nobody acts, wakes or arrives in a place they are not.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
@@ -1018,6 +1018,15 @@ def fixed_objects(recurring, scene, goal=""):
     return out[:2]
 
 
+def continuity(shot_list, st, log=None):
+    """[director] chain with a storyline: a shot continues the one before (one take, its clip goes on from where the last one ended, no restart from a new picture) when the storyline keeps the same place, shot size and characters.
+    Measured 2026-11-26: every cut of a 13-picture stroll jumped back to where the previous clip had started (cut 45 vs 5 per frame inside a clip)."""
+    for k, sh in enumerate(shot_list):
+        a, b = (st[k - 1] if 0 < k <= len(st) else None), (st[k] if k < len(st) else None)
+        sh["continues"] = bool(a and b and a["place"] == b["place"] and a.get("size") == b.get("size") and sorted(a.get("characters") or []) == sorted(b.get("characters") or []))
+    mark_continues(shot_list, True, log)
+
+
 def mark_continues(shot_list, on, log=None):
     """The writer's "continues" flags made safe: only with chaining on, never on the first shot, only when the shot shows exactly the characters of the shot before it, and at most video.MAX_TAKE shots per take."""
     run = 1
@@ -1060,6 +1069,7 @@ def _direct(job, cfg, caps, feed):
     if an["storyline"]:
         for sh, x in zip(an["shot_list"][:n], an["storyline"]["shots"]):
             if dec.get("cast") and x["characters"]: sh["characters"] = x["characters"]                 # in frame: who the storyline puts there; a shot it left empty keeps the shot list's (the lead), as the old rule says
+        if req.get("video") and video.chained(cfg): continuity(an["shot_list"][:n], an["storyline"]["shots"], job.log)
     portraits = portrait_subjects(cfg, req, an, dec, n)
     room = set_master(cfg, an, dec, len(req.get("references") or []) + len(portraits), n)
     if room: portraits.append(room); job.log("  fixed set (drawn first, the room for every picture): " + an["set"][:90])

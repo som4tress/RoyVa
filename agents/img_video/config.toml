@@ -115,7 +115,7 @@ scene_weights = { subject = 0.50, setting = 0.25, colors = 0.25 }     # how the 
 take_quality = true                     # what chaining brought, without the chaining (owner 2026-11-25): natural-pace motion wording with everyone kept in frame, every first picture shows the photographed subjects' faces
 picture_chain = true                    # (owner 2026-11-26, coherency) with a storyline: a shot in the same place as the shot before is drawn from that shot's final picture + only the photographed people's photos; false = every picture drawn on its own (with portraits + place picture)
                                         # (checked, redrawn if not), clips at the [takes] size/steps/LoRAs/pace (832x480, 4 steps: ~77 s per clip in a batch vs ~29 s), no slowed clips. false = the old director.
-chain = "off"                           # off (default, the baseline): every shot its own picture and clip. auto | svi | frame: shots the writer marks as continuing the one before are chained into one take without a cut (SVI when the box has it),
+chain = "auto"                          # owner 2026-11-26: on (same-place shots continue as one take, no restart at each cut). off: the baseline: every shot its own picture and clip. auto | svi | frame: shots the writer marks as continuing the one before are chained into one take without a cut (SVI when the box has it),
                                         # and the clips use the [takes] size, steps, LoRAs and pace, natural-pace motion wording, no slowed clips. Flip only after the benchmark (owner's call).
 
 [policy]

@@ -5,6 +5,7 @@ import unittest
 from img_video import config, video
 
 CFG = config.load()[0]
+CFG["director"] = dict(CFG["director"], chain="off")      # these tests start from the baseline (chain off); the live config chains since 2026-11-26
 
 
 class ClipText(unittest.TestCase):

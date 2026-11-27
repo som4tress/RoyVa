@@ -12,6 +12,7 @@ from img_video.jobs import Job
 from test_director_cast import ONE, make_fake
 
 CFG, CAPS = config.load()
+CFG["director"] = dict(CFG["director"], chain="off")      # these tests start from the baseline (chain off); the live config chains since 2026-11-26
 
 
 def on(mode="auto"):

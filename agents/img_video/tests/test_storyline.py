@@ -109,6 +109,14 @@ class World(unittest.TestCase):
         dr, it, seen = run(story=st); u = [u for s2, u in seen if "ONE shot" in s2][1]; self.assertIn("The world now: harry at race track, asleep.", u)
 
 
+class Continuity(unittest.TestCase):
+    def test_same_place_size_and_characters_continue_as_one_take(self):
+        st = [{"place": "a", "size": "wide", "characters": ["x", "y"]}, {"place": "a", "size": "wide", "characters": ["y", "x"]}, {"place": "a", "size": "medium", "characters": ["x", "y"]},
+              {"place": "b", "size": "medium", "characters": ["x", "y"]}, {"place": "b", "size": "medium", "characters": ["x"]}]
+        sl = [{"characters": x["characters"]} for x in st]; director.continuity(sl, st)
+        self.assertEqual([bool(x.get("continues")) for x in sl], [False, True, False, False, False])      # a new size, a new place, a new cast: a cut
+
+
 class OneCamera(unittest.TestCase):
     def test_every_shot_uses_the_pieces_one_camera_angle_unless_it_names_another(self):
         st = copy.deepcopy(STORY); st["camera"] = "eye level from the side"; st["shots"][0]["camera"] = "same"; st["shots"][1]["camera"] = ""
