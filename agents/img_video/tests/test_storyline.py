@@ -67,3 +67,10 @@ class Resilience(unittest.TestCase):
         place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("No people and no animals", place["prompt"]); self.assertIn("oak halfway", place["prompt"])
         e = it["items"][1]["expect"]; self.assertEqual(e["place"], "race track"); self.assertIn("Behind them: the oak trunk", e["pose"]); self.assertIn("Shot size: medium", e["pose"])
         self.assertIn("Reference image", it["items"][0]["image_prompt"])
+
+
+class OneCamera(unittest.TestCase):
+    def test_every_shot_uses_the_pieces_one_camera_angle_unless_it_names_another(self):
+        st = copy.deepcopy(STORY); st["camera"] = "eye level from the side"; st["shots"][0]["camera"] = "same"; st["shots"][1]["camera"] = ""
+        dr, it, seen = run(story=st); self.assertEqual([x["camera"] for x in dr["storyline"]["shots"]], ["eye level from the side"] * 2)
+        self.assertTrue(all("camera: eye level from the side" in u for s, u in seen if "ONE shot" in s))

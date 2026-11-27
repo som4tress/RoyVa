@@ -884,14 +884,14 @@ OBJECT_CHARS = 60      # an object's fixed words are short and are the first thi
 
 
 STORYLINE_ASK = ("Write the STORYLINE of the whole piece before any shot is written: the script every shot will follow, so the pictures are one coherent story from start to end.\n"
-                 "Return JSON {{\"places\": [{{\"id\": a short handle, \"name\": its name, \"layout\": where the fixed things stand in it, in one sentence (paths, buildings, furniture, the goal), the same every time it is shown}}], "
+                 "Return JSON {{\"camera\": the ONE camera angle used in every shot (for example eye level from the side, slightly ahead of the subjects), unless the request itself asks for different angles, \"places\": [{{\"id\": a short handle, \"name\": its name, \"layout\": where the fixed things stand in it, in one sentence (paths, buildings, furniture, the goal), the same every time it is shown}}], "
                  "\"shots\": [exactly {n} entries in order, {{\"place\": a place id, \"what\": what happens in this shot, one sentence, \"state\": how things stand in this shot: who is in frame and where each one is, "
                  "which way they face and in what condition, and where the fixed things are, \"characters\": [the ids of the characters in frame], \"change\": what changes from the shot before (at most two of: a neighbouring place, the camera, the next step of the action), "
-                 "\"size\": the shot size, one of wide, medium, close, \"camera\": the angle and any camera move, \"background\": what is visible behind the subjects in this framing, from the place layout (the landmarks, the goal, the other characters there)}}]}}.\n"
+                 "\"size\": the shot size, one of wide, medium, close, \"camera\": \"same\" (the one camera angle above; it may track the subjects), or another angle only when the request itself asks for it, \"background\": what is visible behind the subjects in this framing, from the place layout (the landmarks, the goal, the other characters there)}}]}}.\n"
                  "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; every shot shows the lead (and the people from the attached photos), "
                  "the other characters only when the shot needs them; a shot without any character only when the request itself asks for scenery; "
                  "carry everything that does not change over to the next shot unchanged (positions, clothes, props, light, time); keep the direction of travel and the place layouts fixed; "
-                 "if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back); "
+                 "keep the one camera angle in every shot unless the request asks for different angles (a new angle is a new chance to distort people); if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back); "
                  "a closer shot still shows behind the subjects what the layout puts there.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
 
 
@@ -921,8 +921,11 @@ def storyline(cfg, req, p, an, dec, n, log=None):
     for x in o["shots"][:n]:
         shots.append({"place": str(x.get("place") or ""), **{f: " ".join(str(x.get(f) or "").split())[:400] for f in ("what", "state", "change", "camera", "background")}, "size": str(x.get("size") or "").strip().lower()[:10],
                       "characters": [i for i in (x.get("characters") if isinstance(x.get("characters"), list) else []) if i in ids]})
-    if log: log(f"  storyline written: {len(places)} place(s), {len(shots)} shots")
-    return {"places": places, "shots": shots}
+    cam = " ".join(str(o.get("camera") or "").split())[:160]
+    for x in shots:
+        if cam and (not x["camera"] or x["camera"].lower().startswith("same")): x["camera"] = cam            # one camera angle for the piece
+    if log: log(f"  storyline written: {len(places)} place(s), {len(shots)} shots" + (f", camera: {cam}" if cam else ""))
+    return {"places": places, "shots": shots, "camera": cam}
 
 
 SIZES = {"wide": 0, "medium": 1, "close": 2}
