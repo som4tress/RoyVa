@@ -1016,6 +1016,7 @@ def _direct(job, cfg, caps, feed):
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
     an["storyline"] = storyline(cfg, req, p, an, dec, n, job.log) if req.get("video") and video.take_quality(cfg) else None
+    if an["storyline"]: (job.dir / "director").mkdir(exist_ok=True); job.write("director/00_storyline.json", an["storyline"])        # available at once (a watcher can show it before the pictures)
     if an["storyline"]:
         for sh, x in zip(an["shot_list"][:n], an["storyline"]["shots"]):
             if dec.get("cast") and x["characters"]: sh["characters"] = x["characters"]                 # in frame: who the storyline puts there; a shot it left empty keeps the shot list's (the lead), as the old rule says
