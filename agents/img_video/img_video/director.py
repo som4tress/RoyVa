@@ -240,7 +240,6 @@ def _norm_cast(an, n, subjects=None):
             names.add(nm.lower()); c["name"] = nm
     if chars and not any(c["main"] for c in chars): chars[0]["main"] = True
     for sh in an.get("shot_list", [])[:n]:
-        for f in ("state", "change"): sh[f] = " ".join(str(sh.get(f) or "").split())[:300] if isinstance(sh.get(f), str) else ""
         ids = sh.get("characters") if isinstance(sh.get("characters"), list) else []
         sh["characters"] = [re.sub(r"[^a-z0-9_]+", "_", str(i).lower()).strip("_") for i in ids]
         sh["characters"] = [i for i in dict.fromkeys(sh["characters"]) if i in seen] if chars else []
@@ -401,7 +400,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"rules\" (the facts and physical or spatial rules every picture must obey, each one short and checkable, taken from the material or from common knowledge; e.g. which way light travels, what is in front of or behind what" + KEEP_IN_VIEW + "), "
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
-                "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + (PROGRESSION_FIELD if req.get("video") and video.take_quality(cfg) else "") + "}}. " + (PROGRESSION_RULE if req.get("video") and video.take_quality(cfg) else "") + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
+                "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
                 "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\"" + (VOICE_IN_CHARACTER if req.get("video") and video.take_quality(cfg) else "") + ")" + NARRATORS_CLAUSE if p.get("narrated") else "") + ((MUSIC_CLAUSE_TQ if video.take_quality(cfg) else MUSIC_CLAUSE) if req.get("video") else "") + (PACE_FIELD if req.get("video") and video.take_quality(cfg) else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
@@ -709,7 +708,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             who = (f"Characters in this shot: {', '.join(names[i] for i in ids)}. Their looks are added to the picture description automatically, so refer to them by name only and say what each one does, where they stand and which way they face (keep their places consistent with the previous shot); never describe their faces or clothes again. " if ids
                    else ("No character is visible in this shot. " if cast else ""))
             o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
-                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{FIXED_PLACE if set_no else ''}{CONTINUES_SHOT if sh.get('continues') else ''}{start_note}{progression_note(an['shot_list'][:n], k) if chain_on else ''}"
+                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{FIXED_PLACE if set_no else ''}{CONTINUES_SHOT if sh.get('continues') else ''}{start_note}"
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
@@ -739,7 +738,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
         if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {}), **({"pose": o["scene"]["subject"]} if chain_on else {})}} if order and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {})}} if order and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         if sh.get("continues"):                                        # no picture of its own: the clip goes on from the take's first picture
             for k2 in ("refs", "expect"): out[-1].pop(k2, None)
             out[-1]["continues"] = True
@@ -756,14 +755,6 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
-
-
-PROGRESSION_FIELD = (", \"state\": how things stand at this moment, as one short sentence: where each character is and in what condition (for example ahead, behind, asleep, holding hands, at the finish), "
-                     "the place, the light and the time of day; everything the shot before does not change is carried over unchanged, "
-                     "\"change\": what changes from the shot before, at most two of: the place (only to a neighbouring place along the way), the camera (distance or angle), the action (one step further)")      # [director] take_quality
-PROGRESSION_RULE = ("Plan the shots as one progression with variety that is never abrupt: each shot continues from the one before and changes only one or two things (the camera, the next step of the action, "
-                    "or a move to a neighbouring place), carrying over the people, their clothes and props, their positions relative to each other, the light, the weather and the time of day. "
-                    "A shot's characters are only those its moment needs, even the lead (a character asleep alone, a character already at the finish shown there and not beside the others). ")      # [director] take_quality, owner 2026-11-26: continuity between pictures
 
 
 PACES = ("action", "presenting", "scenic", "calm")
@@ -837,14 +828,6 @@ def take_start(cast, ids):
     facing = [{"name": c["name"], "part": FACE_PART.get(c.get("kind", "person"), "face")} for c in subs]; parts = " and ".join(dict.fromkeys(f["part"] for f in facing))
     return (f"The video's clip starts from this picture and keeps to it: show {' and '.join(c['name'] for c in subs)} with their {parts} toward the camera (front or three-quarter view), never from behind; "
             "walking away or turning can come later in the motion. "), facing
-
-
-def progression_note(shot_list, k):
-    """[director] take_quality: what shot k (1-based) is written from: how things stood in the shot before, how they stand now and what changed, and what comes next (not to be shown yet)."""
-    cur = shot_list[k - 1]; prev = shot_list[k - 2] if k > 1 else {}; nxt = shot_list[k] if k < len(shot_list) else {}
-    parts = ([f"In the shot before: {prev['state']}"] if prev.get("state") else []) + ([f"Now: {cur['state']}"] if cur.get("state") else []) + ([f"What changes: {cur['change']}"] if cur.get("change") and k > 1 else []) \
-            + ([f"The next shot will show \"{nxt.get('topic', '')}\": do not show or say that yet"] if nxt.get("topic") else [])
-    return (" ".join(p.rstrip(".") + "." for p in parts) + " Keep everything else exactly as in the shot before. ") if parts else ""
 
 
 def mark_continues(shot_list, on, log=None):
