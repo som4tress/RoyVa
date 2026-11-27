@@ -49,7 +49,7 @@ class Check(unittest.TestCase):
 DEFAULT_LINES = ["Things happened.", "Another matter arose later.", "Finally a closing thought arrived.", "Nobody expected the ending."]      # distinct: a repeated line is asked about once
 
 
-def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False, cfg=None):
+def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False):
     """Runs the director; the writer answers each shot with the next of `lines` (a list of (about, narration) tries per shot) and is sent back by the check. Returns (direction, number of writer calls, prompts)."""
     seen = []; base = make_fake(ONE, [["harry"]] * shots, seen); calls = []
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
@@ -59,7 +59,6 @@ def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False
                 o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": narration}
                 if about is not None: o["about"] = about
                 err = check(o) if check else None
-                err = check(o) if err and "too short" in err else err          # a too-short line is asked about once, then the answer stands
                 if err is None: return o
             raise AssertionError(err)
         o = base(c, system, user, temperature, max_tokens, check, attempts)
@@ -67,7 +66,7 @@ def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False
     with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
         job = Job.create(d, {"query": "q", "count": shots, "aspect": "16:9", "video": video_on})
         job.write("plan.json", {"count": shots, "needs_web": needs_web, "research_questions": [], "tone": "t", "narrated": narrated}); job.write("research.json", [])
-        director.direct(job, cfg or CFG, CAPS); return job.read("direction.json"), calls, [u for s, u in seen if "ONE shot" in s]       # only the shot prompts
+        director.direct(job, CFG, CAPS); return job.read("direction.json"), calls, [u for s, u in seen if "ONE shot" in s]       # only the shot prompts
 
 
 class Flow(unittest.TestCase):
@@ -84,21 +83,9 @@ class Flow(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     def test_a_piece_built_from_researched_material_names_its_subject_whatever_kind_the_writer_calls_it(self):
-        import copy; old = copy.deepcopy(CFG); old["director"]["take_quality"] = False          # the old director: every researched piece names its subject
         for kind in ("story", "mood", "explainer"):
-            dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]}, cfg=old)
-            self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
-
-    def test_with_take_quality_a_researched_story_tells_its_story_and_explainers_still_name_their_subject(self):
-        dr, _, prompts = run("story", needs_web=True, lines={1: [(None, "The game is afoot.")], 2: [(None, "And the trail leads east.")]})
-        self.assertTrue(all('"about"' not in p for p in prompts))
-        for kind in ("mood", "explainer"):
             dr, _, prompts = run(kind, needs_web=True, lines={1: [("The summit", "The summit failed.")], 2: [("Nvidia", "Nvidia fell.")]})
             self.assertTrue(all('"about"' in p for p in prompts), kind); self.assertTrue(all("about" in s for s in dr["shots"]), kind)
-
-    def test_with_take_quality_the_subject_is_named_only_when_it_changes(self):
-        dr, calls, _ = run("explainer", needs_web=True, lines={1: [("Eiffel Tower construction", "The Eiffel Tower took two years to build.")], 2: [("Eiffel Tower height", "Its height made it the tallest building for forty years.")]})
-        self.assertEqual(calls, [1, 2])                                                          # the second line was accepted without naming the tower again
 
     def test_a_story_without_researched_material_is_untouched(self):
         dr, _, prompts = run("story", needs_web=False, lines={1: [(None, "They did it.")], 2: [(None, "Then they left.")]})
@@ -116,7 +103,7 @@ class Switch(unittest.TestCase):
         seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "ONE shot" in system:
-                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["They did it.", "Then the sun set.", "Crowds gathered nearby.", "Nobody went home."][len(seen) % 4]}; assert check(o) is None or check(o) is None or check(o) is None; return o
+                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["They did it.", "Then the sun set.", "Crowds gathered nearby.", "Nobody went home."][len(seen) % 4]}; assert check(o) is None; return o
             o = base(c, system, user, temperature, max_tokens, check, attempts); return dict(o, kind="explainer") if "before anything is drawn. First" in system else o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": True, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
@@ -145,13 +132,12 @@ class Alternation(unittest.TestCase):
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "before anything is drawn. First" in system:
                 o = {"kind": "explainer", "intent": "i", "audience": "a", "characters": [], "rules": ["r"], "open_details": ["d"], "title": "T", "narration_voice": "a neutral narrator", "narrators": TWO_NARRATORS, "shot_list": [{"topic": f"t{i}", "purpose": "p", "characters": []} for i in range(1, 5)]}
-                assert check(o) is None or check(o) is None or check(o) is None; return o
+                assert check(o) is None; return o
             if "ONE shot" in system:
                 k = int(user.split("Now shot ")[1].split(" of")[0])
                 for who in ("ben", "ana"):
                     calls.append((k, who)); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["Nvidia fell.", "Nvidia rallied later.", "Nvidia gained market share.", "Analysts urged caution about Nvidia."][k - 1], "about": "Nvidia", "speaker": who, "emotion": "dry"}
                     if check(o) is None: return o
-                    if check(o) is None: return o                                # a too-short line is asked about once, then the answer stands
                 raise AssertionError("no answer passed")
             return make_fake([], [[]] * 4)(c, system, user, temperature, max_tokens, check, attempts)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):

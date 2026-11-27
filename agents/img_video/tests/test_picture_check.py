@@ -151,14 +151,4 @@ class Stage(unittest.TestCase):
         self.assertEqual(len(asked), 0); self.assertEqual(full.call_count, 1)
 
 
-
-class EmptyPlace(unittest.TestCase):
-    def test_a_place_picture_with_a_person_or_a_plain_background_fails(self):
-        exp = {"place": "race track", "empty": True}
-        (ok, pr), look = check(json.dumps({"place_ok": True, "counts": {}, "nobody": False, "full_scene": True}), exp); self.assertFalse(ok); self.assertIn("people or animals", pr[0]); self.assertIn('"nobody"', look.call_args[0][2])
-        (ok, pr), _ = check(json.dumps({"place_ok": True, "counts": {}, "nobody": True, "full_scene": False}), exp); self.assertFalse(ok); self.assertIn("not a complete scene", pr[0])
-        (ok, pr), _ = check(json.dumps({"place_ok": True, "counts": {}, "nobody": True, "full_scene": True}), exp); self.assertTrue(ok)
-        (ok, pr), look = check(json.dumps({"place_ok": True, "counts": {"Leo": 1, "Maya": 1}, "nobody": False})); self.assertTrue(ok); self.assertNotIn('"nobody"', look.call_args[0][2])      # a shot is never asked
-
-
 if __name__ == "__main__": unittest.main()

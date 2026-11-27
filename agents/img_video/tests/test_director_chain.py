@@ -12,7 +12,6 @@ from img_video.jobs import Job
 from test_director_cast import ONE, make_fake
 
 CFG, CAPS = config.load()
-CFG["director"] = dict(CFG["director"], chain="off")      # these tests start from the baseline (chain off); the live config chains since 2026-11-26
 
 
 def on(mode="auto"):
@@ -35,10 +34,10 @@ class Switch(unittest.TestCase):
         sl = [{"characters": []}, {"characters": [], "continues": True}]; director.mark_continues(sl, False); self.assertNotIn("continues", sl[1])
 
     def test_a_chained_clip_gets_the_take_settings(self):
-        c, size = video.wan_settings(on(), CAPS, "16:9", (576, 320)); self.assertEqual(size, tuple(CFG["takes"]["wan_sizes"]["16:9"])); self.assertEqual(c["wan"]["lora_hi"], CFG["takes"]["lora_hi"])
+        c, size = video.wan_settings(on(), CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"])); self.assertEqual(c["wan"]["lora_hi"], CFG["takes"]["lora_hi"])
         old = copy.deepcopy(CFG); old["director"]["take_quality"] = False
         c, size = video.wan_settings(old, CAPS, "16:9", (576, 320)); self.assertEqual(size, (576, 320)); self.assertIs(c, old)
-        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, tuple(CFG["takes"]["wan_sizes"]["16:9"]))       # default: take quality without chaining
+        c, size = video.wan_settings(CFG, CAPS, "16:9", (576, 320)); self.assertEqual(size, (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))       # default: take quality without chaining
 
 
 class Director(unittest.TestCase):
@@ -68,12 +67,6 @@ class Director(unittest.TestCase):
         self.assertFalse(any(director.CONTINUES_FIELD in u or director.CONTINUES_SHOT in u or director.SHOT_MOTION_NATURAL in u or director.COLORS_NOT_CLOTHES[1] in u for s, u in seen))
 
 
-class ClipSizePerAspect(unittest.TestCase):
-    def test_each_aspect_ratio_gets_its_own_clip_size(self):
-        self.assertEqual(video.wan_settings(CFG, CAPS, "16:9", (576, 320))[1], (704, 400)); self.assertEqual(video.wan_settings(CFG, CAPS, "9:16", (320, 576))[1], (400, 704))
-        self.assertEqual(video.wan_settings(CFG, CAPS, "1:1", (432, 432))[1], (528, 528))
-
-
 class TakeQualityWithoutChaining(unittest.TestCase):
     def test_every_shot_is_a_single_clip_at_the_take_settings_and_the_video_is_never_slowed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -82,7 +75,7 @@ class TakeQualityWithoutChaining(unittest.TestCase):
             batched = []
             def animate(c, caps, shots, size, tag, out_for, log): batched.append(([s["i"] for s in shots], size)); [Path(out_for(s["i"])).write_bytes(b"v") for s in shots]; return {"total": 1}
             with mock.patch.object(wan, "animate", animate): video._clips(job, CFG, CAPS)          # chain off: a stray flag chains nothing
-            self.assertEqual(batched, [([1, 2], tuple(CFG["takes"]["wan_sizes"]["16:9"]))]); self.assertEqual(job.read("video/takes.json"), {"groups": [[1], [2]], "skip": 0})
+            self.assertEqual(batched, [([1, 2], (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))]); self.assertEqual(job.read("video/takes.json"), {"groups": [[1], [2]], "skip": 0})
         self.assertTrue(video.take_quality(CFG)); self.assertFalse(video.chained(CFG))
 
 
@@ -132,37 +125,6 @@ class CheckRedraws(unittest.TestCase):
             self.assertEqual((job.dir / "images" / "01.png").read_bytes(), b"draw2")
 
 
-class PipelinedChecks(unittest.TestCase):
-    def test_the_next_picture_is_drawn_while_the_previous_one_is_checked_and_a_failure_is_redrawn_after(self):
-        from img_video import verify
-        with tempfile.TemporaryDirectory() as d:
-            job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": False, "research_questions": [], "tone": "x", "narrated": False})
-            job.write("direction.json", {"style_line": "S"}); job.write("items.json", {"title": "T", "items": [{"topic": "a", "caption": "c", "image_prompt": "p1", "refs": [1], "expect": {"place": "Paris"}}, {"topic": "b", "caption": "c", "image_prompt": "p2", "refs": [1], "expect": {"place": "Paris"}}]})
-            order = []; verdict = {b"p1#0": (False, ["back view"]), b"p1#1": (True, []), b"p2#0": (True, [])}; k = {}
-            def gen(base, c, prompt, w, h, seed, **kw):
-                key = prompt.split(",")[0]; n = k.get(key, 0); k[key] = n + 1; order.append(f"{key}#{n}"); return f"{key}#{n}".encode(), 0.1
-            with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "backend", return_value="qwen-image-21"), mock.patch.object(comfy, "upload", return_value="r"), \
-                 mock.patch.object(comfy, "generate_image", gen), mock.patch.object(verify, "check_picture", lambda c, png, e: verdict[png]), mock.patch.object(guard, "LOCK", Path(d) / "gpu.lock"), \
-                 mock.patch.object(Job, "reference_paths", lambda self: [Path(d) / "p.jpg"]):
-                (Path(d) / "p.jpg").write_bytes(b"jpg"); pipeline.images(job, CFG, CAPS)
-            self.assertEqual(order, ["p1#0", "p2#0", "p1#1"]); self.assertEqual((job.dir / "images" / "01.png").read_bytes(), b"p1#1"); self.assertEqual((job.dir / "images" / "02.png").read_bytes(), b"p2#0")
-            self.assertEqual([t["ok"] for t in job.read("verify.json")["1"]], [False, True])
-
-
-class Stitching(unittest.TestCase):
-    def test_every_clip_plays_in_full_so_the_video_keeps_its_length_and_no_line_runs_over(self):
-        with tempfile.TemporaryDirectory() as d:
-            job = Job.create(d, {"query": "q", "count": 3, "aspect": "16:9", "video": True}); vd = video.vdir(job)
-            for i, c in ((1, "red"), (2, "green"), (3, "blue")): clip(vd / f"clip{i}.mp4", color=c)
-            wav(vd / "say1.wav", 3.0); wav(vd / "say2.wav", 2.5); wav(vd / "say3.wav", 3.5)
-            job.write("video/takes.json", {"groups": [[1], [2], [3]], "skip": 0})
-            job.write("video/storyboard.json", {"title": "T", "narrated": True, "out": [320, 192], "shots": [{"i": 1, "narration": "a"}, {"i": 2, "narration": "b"}, {"i": 3, "narration": "c"}]})
-            video.assemble(job, CFG, CAPS); r = job.read("video.json")
-            lead, gap, xf = CAPS["padding"]["lead_seconds"], video.STITCH_GAP, CAPS["padding"]["crossfade_seconds"]
-            want = 3 * 81 / 16 - 2 * xf                                                    # 3 full clips (lines 3.0 / 2.5 / 3.5 s fitted into them), not cut to the lines: a 60 s request stays 60 s
-            self.assertAlmostEqual(r["seconds"], want, delta=0.35); self.assertEqual(r["cut_lines"], [])
-
-
 def clip(path, seconds_frames=81, fps=16, color="red"):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=160x96:r={fps}", "-frames:v", str(seconds_frames), "-pix_fmt", "yuv420p", str(path)], check=True)
 
@@ -183,7 +145,7 @@ class Clips(unittest.TestCase):
                 for k in range(plan["takes"][0]["segments"]): p = Path(dd) / f"c{k}.mp4"; p.write_bytes(f"clip{k}".encode()); out[0].append(p)
                 return out
             with mock.patch.object(wan, "animate", animate), mock.patch.object(takes, "chain", chain): video._clips(job, on(), CAPS)
-            self.assertEqual(batched, [([3, 4], tuple(CFG["takes"]["wan_sizes"]["16:9"]))])
+            self.assertEqual(batched, [([3, 4], (CFG["takes"]["wan_width"], CFG["takes"]["wan_height"]))])
             self.assertEqual(chained[0][0], {"takes": [{"segments": 2}], "motions": ["m1", "m2"]}); self.assertEqual(chained[0][1], {0: "a.png"}); self.assertEqual(chained[0][2], "auto")
             self.assertEqual((vd / "clip2.mp4").read_bytes(), b"clip1"); self.assertEqual(job.read("video/takes.json"), {"groups": [[1, 2], [3], [4]], "skip": 5})
 
@@ -197,7 +159,7 @@ class Assembly(unittest.TestCase):
             job.write("video/takes.json", {"groups": [[1, 2], [3]], "skip": 5})
             job.write("video/storyboard.json", {"title": "T", "narrated": True, "out": [320, 192], "shots": [{"i": 1, "narration": "a"}, {"i": 2, "narration": ""}, {"i": 3, "narration": "c"}]})
             video.assemble(job, on(), CAPS); r = job.read("video.json")
-            v, xf = CAPS["video"], CAPS["padding"]["crossfade_seconds"]; want = (81 + 76) / 16 + 81 / 16 - xf        # every clip plays in full: a line is fitted to its clip, the video keeps its length
+            v, xf = CAPS["video"], CAPS["padding"]["crossfade_seconds"]; want = (81 + 76) / 16 + 81 / 16 - xf
             self.assertAlmostEqual(r["seconds"], want, delta=0.3); self.assertEqual(r["takes"], [[1, 2], [3]]); self.assertTrue(r["chained"]); self.assertEqual(r["cut_lines"], [])
             streams = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", r["path"]]).decode().split()
             self.assertEqual(sorted(streams), ["audio", "video"])
@@ -205,14 +167,3 @@ class Assembly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class LineFrames(unittest.TestCase):
-    def test_a_clip_is_rendered_only_as_long_as_its_line_needs_in_wans_4n_plus_1_frames(self):
-        short, long_ = video.line_frames(CAPS, "A short line."), video.line_frames(CAPS, "word " * 40)
-        self.assertEqual((short - 1) % 4, 0); self.assertGreaterEqual(short, 33); self.assertEqual(long_, CAPS["video"]["frames"]); self.assertLess(short, long_)
-        mid = "The Eiffel Tower took two years to build."; self.assertGreater(video.line_frames(CAPS, mid, lead=1.0), video.line_frames(CAPS, mid))
-
-    def test_each_shot_of_a_batch_carries_its_own_length(self):
-        g = wan.hi_workflow(CFG["wan"], [{"prompt": "a", "image_name": "a.png", "seed": 1, "frames": 41}, {"prompt": "b", "image_name": "b.png", "seed": 2}], 704, 400, 81)
-        self.assertEqual((g["1200"]["inputs"]["length"], g["1201"]["inputs"]["length"]), (41, 81))

@@ -66,14 +66,7 @@ def total_len(prompt, style, clause_len):
     return len(prompt.rstrip(". ")) + (2 + len(style) if style else 0) + (2 + clause_len if clause_len else 0)
 
 
-def _keeps_words(text, subjects, n):
-    """A rewrite keeps at least n words of every non-object subject's own description (a cast line squeezed to its name alone, "Turtle: Turtle.", is refused)."""
-    if not n: return True
-    tw = words(text)
-    return all(len(words(pe.get("outfit", "")) & tw) >= min(n, len(words(pe.get("outfit", "")))) for pe in subjects if not pe.get("prop"))
-
-
-def compose(subjects, subject, setting, colors, style, cap, clause_len=0, ref_clause="", stated=(), fix=None, keep_look=False, min_words=0):
+def compose(subjects, subject, setting, colors, style, cap, clause_len=0, ref_clause="", stated=(), fix=None):
     """subjects (what the picture shows: people, animals, objects): [{"label": "Ann (left in reference image 1)", "outfit": "red dress, black boots", "fixed": True}]. A subject with "fixed" has its words decided once for the whole video: they are MUSTs and never dropped per shot. subject (the shot's action): the shot's action; setting: [where, framing...] (the first is the place and must stay); colors: text or "";
     style: [(name, text)] in the order they are written (the first is the look); stated: phrases the user's own request states. `fix(text, room)` rewrites the musts shorter when they alone do not fit.
     Returns {"prompt", "style", "dropped": [what was left out], "fixed": bool, "length"}."""
@@ -81,10 +74,10 @@ def compose(subjects, subject, setting, colors, style, cap, clause_len=0, ref_cl
     for ph in stated: sw |= words(ph)
     def prio(text, base):                                     # a detail the user stated is a MUST; the director's own stays at `base`
         return 0 if words(text) & sw else base
-    P = [{"label": pe["label"], "prop": bool(pe.get("prop")), "items": [(t, 3 if pe.get("prop") else (0 if pe.get("fixed") else prio(t, 1)), 40 - k) for k, t in enumerate(items_of(pe.get("outfit")))]} for pe in subjects]      # later items are dropped first (unless the subject's words are fixed); an object's words go before anything else
+    P = [{"label": pe["label"], "items": [(t, 0 if pe.get("fixed") else prio(t, 1), 40 - k) for k, t in enumerate(items_of(pe.get("outfit")))]} for pe in subjects]      # later items are dropped first (unless the subject's words are fixed)
     S = [(t, 0 if k == 0 else prio(t, 2), 20 - k) for k, t in enumerate(setting or []) if t]                                                    # the place first and always
     C = (colors, prio(colors, 2), 5) if colors else None
-    ST = [(n, it, 0 if (keep_look and k == 0 and j == 0) else prio(it, 1 if k == 0 else 2), 10 - k - j / 10) for k, (n, t) in enumerate(style or []) if t for j, it in enumerate(items_of(t))]       # keep_look: the look's core is never dropped (it keeps a video in one style)       # the look is worth more than palette, lighting, camera; a style item the user stated is a MUST
+    ST = [(n, it, prio(it, 1 if k == 0 else 2), 10 - k - j / 10) for k, (n, t) in enumerate(style or []) if t for j, it in enumerate(items_of(t))]       # the look is worth more than palette, lighting, camera; a style item the user stated is a MUST
     dropped = []
     def build(): return _render(P, ref_clause, subject, S, C, ST)
     def over(): pr, st = build(); return total_len(pr, st, clause_len) > cap
@@ -106,7 +99,7 @@ def compose(subjects, subject, setting, colors, style, cap, clause_len=0, ref_cl
         if fix:
             try:
                 new = fix(pr, room)
-                if isinstance(new, str) and 0 < len(new.rstrip(". ")) <= room and all(p["label"] in new for p in P if p["label"] and not p["prop"]) and _keeps_words(new, subjects, min_words): pr = new
+                if isinstance(new, str) and 0 < len(new.rstrip(". ")) <= room and all(p["label"] in new for p in P if p["label"]): pr = new
             except Exception:                                # noqa: BLE001  the model is optional: the word-boundary cut below still works
                 pass
         if total_len(pr, st, clause_len) > cap:

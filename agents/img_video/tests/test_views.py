@@ -19,7 +19,7 @@ def views_fake(chars, shots, views, **kw):
         if "ONE shot" in system:
             k = int(user.split("Now shot ")[1].split(" of")[0]); o = {"rules_applied": "r", "scene": {"subject": "Two figures stand in a corridor", "setting": "stone corridor", "colors": "warm orange"}, "caption": "cap", "motion": "pan", "narration": "line"}
             if views[k - 1] is not None: o["view"] = views[k - 1]
-            err = check(o) if check else None; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; assert err is None, err; return o
+            err = check(o) if check else None; err = check(o) if err and "repeats line" in err else err; assert err is None, err; return o
         return base(c, system, user, temperature, max_tokens, check, attempts)
     return fake
 

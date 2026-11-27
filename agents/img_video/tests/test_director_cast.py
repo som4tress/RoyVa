@@ -7,7 +7,6 @@ from img_video import config, director, llm
 from img_video.jobs import Job
 
 CFG, CAPS = config.load(); CFG["limits"] = dict(CFG["limits"], image_prompt_chars=500, hard_prompt_chars=500)
-CFG["director"] = dict(CFG["director"], chain="off")      # these tests start from the baseline (chain off); the live config chains since 2026-11-26
 CFG["pipeline"] = dict(CFG["pipeline"], subject_portraits=False)      # these tests are about the text-only cast path (the switch off); test_portraits covers the portrait path      # these tests are about the budget logic at a 500 cap; the live value is in config.toml
 HARRY = "lanky teen, round glasses, messy black hair, scarlet-and-gold scarf, black school robes"
 GINNY = "freckled teen girl, long red hair, green jacket, silver wand"
@@ -32,8 +31,7 @@ def make_fake(characters, shot_chars, seen=None, appearance=None):
             o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "slow pan", "narration": "short line"}
         if check:
             err = check(o)
-            if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): err = check(o)                      # the model keeps its answer; the check asks only once
-            if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): err = check(o)                      # the model keeps its answer; the check asks only once
+            if err and ("every shot must show" in err or "repeats line" in err): err = check(o)                      # the model keeps its answer; the check asks only once
             assert err is None, err
         return o
     return fake

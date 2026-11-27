@@ -2,7 +2,6 @@
 Nothing here is specific to a topic: the pictures, captions and the model decide the content; capabilities.json and config.toml decide the numbers."""
 import math
 import json
-import re
 import os
 import shutil
 import subprocess
@@ -25,19 +24,6 @@ def chain_setting(cfg):
 
 
 def chained(cfg): return chain_setting(cfg) != "off"
-
-
-LINE_SAFETY = 1.10      # a line's spoken length is estimated from its characters and the voice's measured rate; 10% more frames than that (the voice can also speed up 15%)
-
-
-def line_frames(caps, text, gender="", lead=0.0, hand_over=0.0):
-    """Frames for a clip that only has to cover its narration line (take quality, stitched): the estimated speech + the gap (+ the lead-in before the first line, + the crossfade into the next shot), rounded up to
-    Wan's 4n+1 frames, at least 33 (2 s), at most the full clip. A clip without a line keeps the full length."""
-    v = caps["video"]; rate = config.cap(caps, "tts_chars_per_second")
-    if gender and gender in (caps.get("tts_chars_per_second_voices") or {}): rate = config.cap(caps, "tts_chars_per_second_voices", gender)
-    need = len(" ".join(str(text).split())) / rate * LINE_SAFETY + STITCH_GAP + lead + hand_over
-    n = math.ceil(need * v["wan_fps"]); n = n + (1 - n) % 4                          # 4n+1
-    return max(33, min(v["frames"], n))
 
 
 def take_quality(cfg):
@@ -104,31 +90,19 @@ def fit_size(path, max_bytes, audio_bps=160_000):
     tmp.replace(path); return True
 
 
-MIN_TEMPO = 0.92      # a line may be spoken this much slower to fill its clip (barely audible); shorter lines leave a pause after them rather than a shorter video
-STITCH_GAP = 0.15     # seconds of silence between two lines when the clips are stitched to the narration (take quality)
-
-
-def narration_budget(caps, genders=None, tempo_only=False, stitched=False):
+def narration_budget(caps, genders=None, tempo_only=False):
     """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate. The rate is the default voice's unless
     tempo_only: the clip is chained to the next and is never slowed: only the voice's speed-up (max_tempo) gives room.
     `genders` names reference voices with a measured rate (capabilities tts_chars_per_second_voices): then the slowest of them sets it (the reference voices are slower than the default one)."""
     v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
     known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
     if known: rate = min(known)
-    if stitched: return int((clip_seconds(caps) * v["max_tempo"] - STITCH_GAP) * rate)          # each shot plays as long as its line: no lead-in or tail pause per shot, only the voice speed-up limits the line
     room = v["max_tempo"] if tempo_only else v["max_slow"]
     return int((clip_seconds(caps) * room - p["lead_seconds"] - p["tail_seconds"]) * rate)
 
 
-def clip_text(cfg, s):
-    """What Wan is told for one clip: the shot's motion and, with take quality, the same look line its picture used (each character's clothes and details), so that moving hands, faces and clothes keep them (measured 2026-11-26: gloves in 13/13 pictures, lost mid-clip in 7/13 clips)."""
-    look = re.sub(r"\s*\([^)]*reference image[^)]*\)", "", (s.get("cast_line") or "")).strip()           # "(left in reference image 1)" means nothing to the clip model
-    return f"{s['motion'].rstrip()} {look}" if look and take_quality(cfg) else s["motion"]
-
-
-def storyboard(job, cfg, caps, defer_music=False):
-    """No model call: the director already wrote motion and narration for every shot (with the narration length budget). This only attaches the pictures and the sizes.
-    defer_music: the song is not made here but planned ("music_plan") and made by music_track() in parallel with the clips (take quality)."""
+def storyboard(job, cfg, caps):
+    """No model call: the director already wrote motion and narration for every shot (with the narration length budget). This only attaches the pictures and the sizes."""
     vdir(job); res, dr = job.read("result.json"), job.read("direction.json"); sz = caps["video"]["sizes"][job.state["request"]["aspect"]]
     narrated = job.read("plan.json").get("narrated", True)
     nars = dr.get("narrators") or []                                   # only when the request asked for several narrators: each shot then carries its speaker's reference recording and delivery settings
@@ -137,38 +111,16 @@ def storyboard(job, cfg, caps, defer_music=False):
         if not nars: return {}
         ex, cf = voices.emotion_params(cfg.get("emotions"), s.get("emotion"), cfg["voice"]["exaggeration"], cfg["voice"]["cfg_weight"])
         return {"speaker": s.get("speaker"), "voice_ref": refs[gender.get(s.get("speaker"), nars[0]["gender"])], "exaggeration": ex, "cfg_weight": cf}
-    base = {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], stitched=take_quality(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
-            **({"narrators": nars} if nars else {}),
-            "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": clip_text(cfg, s), "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]}
     track = None
     if dr.get("music"):                                                 # background music: a song generated for this video ([music] generate, the local ACE-Step service), else a library track by mood; mixed under the voices at the end
-        n = len(dr.get("shots") or []); secs = n * clip_seconds(caps) * (caps["video"]["max_slow"] if narrated else 1.0)              # the longest the video can be (a narrated clip may be slowed); a shorter video cuts the song
-        plan = {"mood": dr["music"]["mood"], "lyrics": dr["music"].get("lyrics", ""), "seconds": round(secs, 1), "narrated": narrated, **({"bpm": dr["music"]["bpm"]} if dr["music"].get("bpm") else {})}
-        if defer_music: job.write("video/storyboard.json", {**base, "music_plan": plan}); return
-        track = _make_track(job, cfg, plan)
-    job.write("video/storyboard.json", {**base, **({"music": track} if track else {})})
-
-
-def _make_track(job, cfg, plan):
-    """The song for a music plan: generated by the local service, else a library track by mood; None when nothing fits. Shaped for the mix (id, path, level, duck)."""
-    mc = cfg.get("music") or {}
-    track = music.make(cfg, plan["mood"], plan.get("lyrics", ""), plan["seconds"], vdir(job), job.log, fallback=lambda mood: music.choose(cfg, {"mood": mood}), bpm=plan.get("bpm"))
-    if not track: job.log("  music: no song and no track of the library fits the mood; the video has no music"); return None
-    return {"id": track["id"], "path": track["path"], "mood": track.get("mood", plan["mood"]), "source": track.get("source", "generated" if track.get("generated") else ""),
-            "level_lufs": float(mc.get("level_lufs", -26.0)) if plan["narrated"] else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
-
-
-def music_track(job, cfg, caps):
-    """The deferred song ([director] take_quality): made while the 3090 renders the clips, written to video/music.json for the assembly."""
-    plan = job.read("video/storyboard.json").get("music_plan")
-    job.write("video/music.json", {"music": _make_track(job, cfg, plan) if plan else None})
-
-
-def sb_music(job, sb):
-    """The track the assembly mixes: the storyboard's own, else the one made in parallel (video/music.json), else None."""
-    if sb.get("music"): return sb["music"]
-    f = vdir(job) / "music.json"
-    return (job.read("video/music.json") or {}).get("music") if f.is_file() else None
+        mc = cfg.get("music") or {}; n = len(dr.get("shots") or [])
+        secs = n * clip_seconds(caps) * (caps["video"]["max_slow"] if narrated else 1.0)              # the longest the video can be (a narrated clip may be slowed); a shorter video cuts the song
+        track = music.make(cfg, dr["music"]["mood"], dr["music"].get("lyrics", ""), secs, vdir(job), job.log, fallback=lambda mood: music.choose(cfg, {"mood": mood}))
+        if track: track = {"id": track["id"], "path": track["path"], "mood": track.get("mood", dr["music"]["mood"]), "source": track.get("source", "generated" if track.get("generated") else ""), "level_lufs": float(mc.get("level_lufs", -26.0)) if narrated else float(mc.get("solo_lufs", -16.0)), "duck": bool(mc.get("duck", True))}
+        else: job.log("  music: no song and no track of the library fits the mood; the video has no music")
+    job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], tempo_only=take_quality(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
+        **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
+        "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
 
 def voice(job, cfg, caps):
@@ -197,12 +149,7 @@ def _chained_clips(job, cfg, caps, sb, d):
     c2, size = wan_settings(cfg, caps, aspect, sb["wan"]); tag = job.id[-12:].replace("-", ""); T = {}; skip = 0
     singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]
     job.log(f"  takes: {len(groups)} ({len(multi)} chained: " + ", ".join(f"shots {g[0]}-{g[-1]}" for g in multi) + ")" if multi else f"  takes: {len(groups)}, none chained")
-    gender = {x["id"]: x["gender"] for x in sb.get("narrators") or []}; xf = caps["padding"]["crossfade_seconds"]
-    lined = [i for i in singles if sb.get("narrated", True) and by[i].get("narration")]; first = min(lined) if lined else None
-    fit = bool((cfg.get("takes") or {}).get("fit_clips_to_lines", False))          # off: 2026-11-26 the estimate under-measured a slower voice; 12 of 13 lines overran their clips and a 60 s request came out at 29 s
-    frames = {} if not fit else {i: line_frames(caps, by[i]["narration"], gender.get(by[i].get("speaker"), ""), caps["padding"]["lead_seconds"] if i == first else 0.0, xf if i != max(by) else 0.0) for i in lined}       # rendered only as long as its line needs
-    if frames: job.log("  clip lengths (frames) fitted to the lines: " + ", ".join(f"{i}:{f}" for i, f in sorted(frames.items())))
-    if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"], **({"frames": frames[i]} if i in frames else {})} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
+    if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"]} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
     if multi:
         cd = d / "chain"; cd.mkdir(exist_ok=True)
         plan = {"takes": [{"segments": len(g)} for g in multi], "motions": [by[i]["motion"] for g in multi for i in g]}
@@ -267,14 +214,13 @@ def assemble(job, cfg, caps):
         subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for p in segs for x in ("-i", str(p))], "-filter_complex", fg, "-map", f"[{vl}]", *(["-map", f"[{al}]"] if narrated else []), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
                         *rate_cap_args([_dur(p) for p in segs], pad["crossfade_seconds"], int(cfg["limits"]["max_video_mb"] * 1024 * 1024), narrated),
                         *(["-c:a", "aac", "-b:a", "160k"] if narrated else ["-an"]), "-movflags", "+faststart", str(out)], check=True)
-    sbm = sb_music(job, sb)
-    if sbm and Path(sbm["path"]).is_file():          # the optional background music, mixed under the voices
-        mixed = d / "video_music.mp4"; mix_music(out, Path(sbm["path"]), mixed, narrated, sbm["level_lufs"], sbm.get("duck", True)); mixed.replace(out)
+    if sb.get("music") and Path(sb["music"]["path"]).is_file():          # the optional background music, mixed under the voices
+        mixed = d / "video_music.mp4"; mix_music(out, Path(sb["music"]["path"]), mixed, narrated, sb["music"]["level_lufs"], sb["music"].get("duck", True)); mixed.replace(out)
     before = out.stat().st_size
     if fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024)): job.log(f"  video file {before / 1e6:.1f} MB is over the {cfg['limits']['max_video_mb']} MB upload limit: re-encoded to {out.stat().st_size / 1e6:.1f} MB")
     cut = [r["shot"] for r in report if r["line_cut"]]
     if cut: job.log(f"  WARNING: narration of shot(s) {cut} runs past its clip and was cut")
-    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sbm["id"]} if sbm else {}),
+    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sb["music"]["id"]} if sb.get("music") else {}),
                              "shots": [{k: v2 for k, v2 in r.items() if k != "seg"} for r in report]})
 
 
@@ -308,9 +254,9 @@ def overlap_join(clips, dst, frames, fps, skip):
     subprocess.run(["ffmpeg", "-v", "error", "-y", *[x for c in clips for x in ("-i", str(c))], "-filter_complex", g, "-map", f"[x{len(clips) - 1}]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", "-preset", "fast", str(dst)], check=True)
 
 
-def _smooth(src, dst, caps, ow, oh, seconds=None):
-    """A clip at its natural speed, smoothed to the output frame rate and scaled to the output size, without sound; `seconds` keeps only its start (a clip stitched to its line)."""
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), *(["-t", f"{seconds:.3f}"] if seconds else []), "-vf", f"minterpolate=fps={caps['video']['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an",
+def _smooth(src, dst, caps, ow, oh):
+    """A clip at its natural speed, smoothed to the output frame rate and scaled to the output size, without sound."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"minterpolate=fps={caps['video']['out_fps']}:mi_mode=mci:mc_mode=aobmc:vsbmc=1,scale={ow}:{oh}:flags=lanczos", "-an",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(dst)], check=True)
 
 
@@ -318,27 +264,16 @@ def _assemble_takes(job, cfg, caps, sb, d):
     """The video when chaining is on: each take is one continuous piece (chained clips faded across their overlap), takes are joined by the usual crossfade, nothing is slowed down; each line starts at its shot's start
     plus the lead-in (never before the previous line ended) and is sped up at most max_tempo; then the music."""
     v, pad = caps["video"], caps["padding"]; ow, oh = sb["out"]; tk = job.read("video/takes.json"); groups, skip = tk["groups"], int(tk.get("skip") or 0)
-    narrated = sb.get("narrated", True); xf = pad["crossfade_seconds"]
-    said = {s["i"]: _dur(d / f"say{s['i']}.wav") for s in sb["shots"] if narrated and s.get("narration") and (d / f"say{s['i']}.wav").is_file()}
-    trim, tempo = {}, {}                                                     # take quality: a one-clip take with a line plays only as long as its line (stitched to the narration): no pause at every shot change
-    first_line = min(said) if said else None
-    for gi, g in enumerate(groups):
-        i = g[0]
-        if len(g) != 1 or i not in said: continue
-        clip = _dur(d / f"clip{i}.mp4"); after = xf if gi < len(groups) - 1 else 0.0; lead = pad["lead_seconds"] if i == first_line else 0.0
-        tempo[i] = min(v["max_tempo"], max(MIN_TEMPO, said[i] / max(0.5, clip - lead - STITCH_GAP - after)))       # the line is fitted to its full clip: slightly slower (>= MIN_TEMPO) or faster (<= max_tempo)
-        if said[i] / tempo[i] + lead + STITCH_GAP + after < clip - 0.05 and (cfg.get("takes") or {}).get("trim_to_lines", False): trim[i] = lead + said[i] / tempo[i] + STITCH_GAP + after       # (off) cut the shot to its line
-    def one_take(g):                                                         # join a take's clips (if several), then smooth it to the output rate and size; the takes run in parallel (each ffmpeg is one take)
+    narrated = sb.get("narrated", True); xf = pad["crossfade_seconds"]; segs, shot_durs = [], []
+    for g in groups:
         clips = [d / f"clip{i}.mp4" for i in g]; src = clips[0]; o = d / f"take{g[0]}.mp4"
         if len(g) > 1 and skip:
             src = d / f"take{g[0]}_join.mp4"; overlap_join(clips, src, v["frames"], v["wan_fps"], skip); ds = nominal_durs(len(g), v["frames"], v["wan_fps"], skip)
         elif len(g) > 1:                                                     # last-frame chaining: the clips follow each other without an overlap
             (d / f"take{g[0]}.txt").write_text("".join(f"file '{c.name}'\n" for c in clips)); src = d / f"take{g[0]}_join.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(d / f"take{g[0]}.txt"), "-c", "copy", str(src)], check=True); ds = [_dur(c) for c in clips]
-        else: ds = [trim.get(g[0]) or _dur(src)]
-        _smooth(src, o, caps, ow, oh, trim.get(g[0]) if len(g) == 1 else None); return o, list(ds)
-    with ThreadPoolExecutor(min(8, max(1, len(groups)))) as ex: done = list(ex.map(one_take, groups))         # in order
-    segs, shot_durs = [o for o, _ in done], [ds for _, ds in done]
+        else: ds = [_dur(src)]
+        _smooth(src, o, caps, ow, oh); segs.append(o); shot_durs.append(list(ds))
     for k in range(len(shot_durs) - 1): shot_durs[k][-1] -= xf                    # the crossfade into the next take eats the end of this take's last shot
     durs = [x for ds in shot_durs for x in ds]; silent = d / "silent.mp4"
     if len(segs) == 1: shutil.copyfile(segs[0], silent)
@@ -348,25 +283,16 @@ def _assemble_takes(job, cfg, caps, sb, d):
     out = d / "video.mp4"; cut = []
     ids = [s["i"] for s in sb["shots"] if narrated and s.get("narration") and (d / f"say{s['i']}.wav").is_file()]
     if ids:
-        adur = [(_dur(d / f"say{i}.wav") if i in ids else 0.0) for i in range(1, len(durs) + 1)]; use = [i - 1 for i in ids]
-        if tempo:                                                            # stitched: each line starts with its shot (the first after the lead-in), right after the previous line, sped up as planned
-            tempos = [tempo.get(k + 1) or min(v["max_tempo"], max(1.0, adur[k] / max(0.5, durs[k] - STITCH_GAP))) for k in use]; starts, t, prev_end = [0.0] * len(durs), 0.0, None
-            for k in range(len(durs)):
-                if k in use:
-                    starts[k] = round(max(t + (pad["lead_seconds"] if k + 1 == first_line else 0.0), (prev_end + STITCH_GAP) if prev_end is not None else 0.0), 3); prev_end = starts[k] + adur[k] / tempos[use.index(k)]
-                t += durs[k]
-        else:
-            starts = line_starts(durs, adur, pad["lead_seconds"], pad["tail_seconds"])
-            tempos = [min(v["max_tempo"], max(1.0, adur[k] / max(0.5, durs[k] - pad["lead_seconds"]))) for k in use]
+        adur = [(_dur(d / f"say{i}.wav") if i in ids else 0.0) for i in range(1, len(durs) + 1)]; starts = line_starts(durs, adur, pad["lead_seconds"], pad["tail_seconds"])
+        use = [i - 1 for i in ids]; tempos = [min(v["max_tempo"], max(1.0, adur[k] / max(0.5, durs[k] - pad["lead_seconds"]))) for k in use]
         cut = [k + 1 for k, t in zip(use, tempos) if starts[k] + adur[k] / t > sum(durs[:k + 1]) + pad["tail_seconds"] + 0.01]       # a line that runs into the next shot (it is never cut off; the next line waits)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), *[x for k in use for x in ("-i", str(d / f"say{k + 1}.wav"))], "-filter_complex", audio_graph([starts[k] for k in use], tempos=tempos), "-map", "0:v", "-map", "[a]",
                         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", f"{_dur(silent):.3f}", "-movflags", "+faststart", str(out)], check=True)
     else: shutil.copyfile(silent, out)
-    sbm = sb_music(job, sb)
-    if sbm and Path(sbm["path"]).is_file():
-        mixed = d / "video_music.mp4"; mix_music(out, Path(sbm["path"]), mixed, bool(ids), sbm["level_lufs"], sbm.get("duck", True)); mixed.replace(out)
+    if sb.get("music") and Path(sb["music"]["path"]).is_file():
+        mixed = d / "video_music.mp4"; mix_music(out, Path(sb["music"]["path"]), mixed, bool(ids), sb["music"]["level_lufs"], sb["music"].get("duck", True)); mixed.replace(out)
     before = out.stat().st_size
     if fit_size(out, int(cfg["limits"]["max_video_mb"] * 1024 * 1024)): job.log(f"  video file {before / 1e6:.1f} MB is over the {cfg['limits']['max_video_mb']} MB upload limit: re-encoded to {out.stat().st_size / 1e6:.1f} MB")
     if cut: job.log(f"  note: the line(s) of shot(s) {cut} run into the next shot")
-    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sbm["id"]} if sbm else {}),
+    job.write("video.json", {"path": str(out), "seconds": round(_dur(out), 1), "mb": round(out.stat().st_size / 1e6, 1), "title": sb["title"], "cut_lines": cut, **({"music": sb["music"]["id"]} if sb.get("music") else {}),
                              "takes": groups, "chained": bool(skip) or any(len(g) > 1 for g in groups)})

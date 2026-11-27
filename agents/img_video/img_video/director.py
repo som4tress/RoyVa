@@ -12,7 +12,7 @@ import time
 
 from . import comfy, llm, music, research, video, voices
 from . import progress
-from .guard import cut as _cut, cut_clause
+from .guard import cut as _cut
 from . import compose
 
 SCENE = ("subject", "setting", "colors")      # subject: who/what + action (+ positions and facing when they matter); setting: where + framing; colors: key colors + light
@@ -92,29 +92,18 @@ def set_master(cfg, an, dec, taken, n):
             "prompt": f"{an['set'].rstrip('. ')}. No people, any screens are switched off. Seen from a fixed camera, soft even light, sharp focus" + (f", {look}" if look else "")}
 
 
-PREV_REF = ("Reference image {k} is the previous moment of this same scene: keep its place, background, characters, their clothes and sizes, the light and the layout exactly; "
-            "change only what this description says.")      # [director] picture_chain (owner 2026-11-26): every picture is drawn from the one before it in the same place
-
-
-def picture_chain(cfg, req):
-    """[director] picture_chain (take quality, videos with a storyline): a shot in the same storyline place as the shot before is drawn from that shot's final picture (one more reference),
-    with only the photographed people's own photos besides it; drawn portraits and the place picture are left out (the previous picture already carries them)."""
-    return bool(req.get("video")) and video.take_quality(cfg) and bool((cfg.get("director") or {}).get("picture_chain", False))
-
-
-def with_set(order, clause, set_no, max_refs=2, what="room"):
+def with_set(order, clause, set_no, max_refs=2):
     """What a shot's reference list and clause become when the piece has a fixed set: the room is the last reference of the picture ("reference image k"), added only while the measured cap of two references per picture allows it.
     Returns (references to send, clause); unchanged when there is no set or no room for it."""
     if not set_no or len(order) >= max_refs: return order, clause
-    k = len(order) + 1; room = (f"Reference image {k} is the room: keep its layout, desk and furniture; any screens or boards in it show what the scene describes." if what == "room" else
-                                f"Reference image {k} is the place: keep its layout and landmarks exactly; only the camera and the subjects change.")
+    k = len(order) + 1; room = f"Reference image {k} is the room: keep its layout, desk and furniture; any screens or boards in it show what the scene describes."
     return order + [set_no], (clause + " " + room if clause else room)
 
 
-def picture_expect(by_id, ids, setting, wears=False):
+def picture_expect(by_id, ids, setting):
     """What the narrow picture check looks for in a picture that carries reference images: the place (the first part of the setting) and each recurring subject in it (their name and a few words of their look)."""
     items = compose.items_of(setting); place = " ".join((items[0] if items else setting).split())[:160]
-    subs = [{"name": by_id[i]["name"], "look": " ".join(by_id[i].get("appearance", "").split()[:8]), **({"wears": " ".join(by_id[i].get("appearance", "").split())[:300]} if wears and by_id[i].get("appearance") else {})} for i in ids if i in by_id]       # take quality: the whole look is checked (2026-11-27: gloves in the prompt, bare hands in 3 of 4 pictures)
+    subs = [{"name": by_id[i]["name"], "look": " ".join(by_id[i].get("appearance", "").split()[:8])} for i in ids if i in by_id]
     return {"place": place, **({"subjects": subs} if subs else {})}
 
 
@@ -262,10 +251,7 @@ def _norm_cast(an, n, subjects=None):
     an["narration_voice"] = an["narration_voice"].strip() if _s(an, "narration_voice") else "a neutral narrator"
     m = an.get("music"); mood = " ".join(str(m.get("mood")).split()) if isinstance(m, dict) and isinstance(m.get("mood"), str) else ""
     lyr = re.sub(r"[ \t]+", " ", m["lyrics"]).strip()[:1200] if mood and isinstance(m.get("lyrics"), str) else ""
-    bpm = m.get("bpm") if mood and isinstance(m.get("bpm"), (int, float)) and not isinstance(m.get("bpm"), bool) and 40 <= m.get("bpm") <= 200 else None
-    an["music"] = ({"mood": mood, **({"lyrics": lyr} if lyr else {}), **({"bpm": int(bpm)} if bpm else {})}) if mood else None
-    an["pace"] = an.get("pace") if an.get("pace") in PACES else ""                 # the style of the background music when the request asked for one, and the words of a sung song
-    an["goal"] = " ".join(str(an.get("goal") or "").split())[:80] if an["pace"] == "action" and isinstance(an.get("goal"), str) else ""      # the destination, only for travel toward one
+    an["music"] = ({"mood": mood, **({"lyrics": lyr} if lyr else {})}) if mood else None                 # the style of the background music when the request asked for one, and the words of a sung song
     an["set"] = " ".join(an["set"].split())[:300] if isinstance(an.get("set"), str) else ""                                  # the one unchanging place the whole piece happens in; "" when it moves between places
     an["narrators"] = voices.norm_narrators(an.get("narrators"))                                  # [] unless the request asked for several people to speak the voice-over
     return an
@@ -384,9 +370,7 @@ def photo_brief(req, subjects):
 
 
 def analyze(job, cfg, caps, p, req, res, n, sat):
-    lim = cfg["limits"]; subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []
-    if subjects and req.get("video") and video.take_quality(cfg): subjects = strip_pose(subjects, req.get("query", ""))       # a photo gives looks, never a pose (unless the request asks for it)
-    known = {f"{k}.{j}" for k, subs in enumerate(subjects, 1) for j in range(1, len(subs) + 1)}; asked = []
+    lim = cfg["limits"]; subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []; known = {f"{k}.{j}" for k, subs in enumerate(subjects, 1) for j in range(1, len(subs) + 1)}; asked = []
     for attempt in range(lim["max_research_queries"] + 1):
         def check(o):
             _as_list(o, "rules", "open_details")
@@ -413,7 +397,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
                 "\"characters\": [the ids of the characters visible in this shot, empty when none]" + (CONTINUES_FIELD if req.get("video") and video.chained(cfg) else "") + "}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
-                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\"" + (VOICE_IN_CHARACTER if req.get("video") and video.take_quality(cfg) else "") + ")" + NARRATORS_CLAUSE if p.get("narrated") else "") + ((MUSIC_CLAUSE_TQ if video.take_quality(cfg) else MUSIC_CLAUSE) if req.get("video") else "") + (PACE_FIELD + GOAL_FIELD if req.get("video") and video.take_quality(cfg) else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
+                "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
             if known and not any(c["origin"] == "photo" for c in an["characters"]): job.log("  photos NOT USED: the director could not tie any character to the people in them")
@@ -458,11 +442,10 @@ def decide(cfg, req, p, an, res, log=None):
         f"Request: {req['query']}\nTone: {p['tone']}\nKind: {an.get('kind', 'explainer')}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\nOpen details: {json.dumps(an['open_details'], ensure_ascii=False)}\n"
         + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "")
         + (f"Characters who speak (their gender is fixed by their voice; write them as that gender): {json.dumps([{'id': x['character'], 'gender': x['gender']} for x in an.get('narrators') or [] if x.get('character')], ensure_ascii=False)}\n" if any(x.get("character") for x in an.get("narrators") or []) else "") + "\n"
-        + ((DIRECTION_DECISION + (GOAL_DECISION.format(goal=an["goal"]) if an.get("goal") else "")) if req.get("video") and video.take_quality(cfg) and an.get("pace") == "action" else "") +
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
-        "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits" + (REALISM_DEFAULT if req.get("video") and video.take_quality(cfg) else "") + "), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
+        "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
         + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
-        + (RECURRING_TQ if req.get("video") and video.take_quality(cfg) else "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]") + "}", temperature=0.4, max_tokens=3000, check=check)
+        + "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]}", temperature=0.4, max_tokens=3000, check=check)
     o["style"] = fit_style(cfg, o["style"], style_cap, log)
     by_id = {str(c.get("id")): c for c in (o.get("cast") or []) if isinstance(c, dict)}
     def look_of(c):                                                   # one look per subject, decided once and copied into every picture
@@ -481,7 +464,7 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, tq=False, prev_about=None, min_chars=0):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
@@ -491,25 +474,19 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if scene_cap and len(image_prompt(sc)) > scene_cap: return f"the scene is too long: the compiled picture description is {len(image_prompt(sc))} characters, the limit is {scene_cap}; rewrite every field as one short phrase"
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
-        if narration and not _s(o, "narration"): return f"narration needed, at most {budget} characters"
-        if narration and min_chars and len(o["narration"]) < min_chars and "short" not in asked:                   # take quality: a line fills its shot (asked once), so the video keeps the requested length
-            asked.add("short"); return f"the line is too short for its shot: write {min_chars}-{budget} characters, one fuller sentence (it is {len(o['narration'])})"
-        if narration and len(o["narration"]) > int(budget * SLACK) and not (tq and "long" in asked):           # take quality: asked once, then the line is cut at a clause (shots()) instead of failing the job
-            asked.add("long"); return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
+        if narration and (not _s(o, "narration") or len(o["narration"]) > int(budget * SLACK)): return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
         if narration and speakers and prev_speakers and len(prev_speakers) >= 2 and prev_speakers[-1] == prev_speakers[-2] == o.get("speaker") and "run" not in asked:       # the narrators trade lines: no third line in a row for one of them (asked once)
             asked.add("run"); return f"the narrators trade lines: {o['speaker']} already spoke the last two lines, so give this one to another narrator (and write it for them)"
         if narration and about:                                            # the line must name what it is about, so that someone who has seen nothing else can follow it
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
-            same = tq and bool({w for w in ab if len(w) > 3} & {w for w in compose.words(prev_about or "") if len(w) > 3})      # take quality: the subject is named when it changes, not in every line ("Eiffel Tower height" after "Eiffel Tower construction" is the same subject)
-            if ab and not same and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
+            if ab and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
         if narration and prev_lines and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
             mine = set(re.findall(r"[a-z0-9]+", o["narration"].lower()))
             for j, old in enumerate(prev_lines, 1):
                 theirs = set(re.findall(r"[a-z0-9]+", str(old).lower()))
-                if tq: mine2, theirs2 = {w for w in mine if len(w) > 3}, {w for w in theirs if len(w) > 3}            # take quality: content words, and a line that mostly restates one is a repeat
-                if tq and len(mine2) >= 3 and len(theirs2) >= 3 and len(mine2 & theirs2) / min(len(mine2), len(theirs2)) >= .6 or (mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75): asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
+                if mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75: asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
         pre = re.match(r"^\s*([A-Za-z][\w ]{0,24}):\s", o.get("narration") or "") if narration and speakers else None
         if pre and "label" not in asked and any(compose.words(pre.group(1)) and compose.words(pre.group(1)) <= compose.words(sp.replace("_", " ")) for sp in speakers):
             asked.add("label"); return f"the narration is only the words to be spoken: no speaker label like \"{pre.group(1)}:\" (the speaker is a separate field)"
@@ -619,7 +596,7 @@ SHOT_HEAD = ("The scene's fields are compiled into ONE picture description that 
              "\"caption\" (one line in the requested tone, under 160 characters, no hashtags)")
 SHOT_MOTION = ", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, gentle and physically plausible; do not re-describe the picture)"
 SHOT_MOTION_NATURAL = (", \"motion\" (ONE or TWO sentences for an image-to-video model: what moves and how the camera moves, physically plausible, at natural real-time speed with the pace named (a normal walk, a brisk walk, a run); "
-                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; the camera keeps every character in frame (no tilt or pan away from them) and keeps the same distance and height for the whole shot (no zoom, no push-in or pull-back; it may follow the subjects sideways); no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
+                       "never the words slowly, gently, softly, subtly, slightly, smoothly or steadily, which make the video look like slow motion; the camera keeps every character in frame (no tilt or pan away from them); no acrobatics, spins or jumps; do not re-describe the picture)")      # [director] chain on
 CONTINUES_FIELD = (", \"continues\": true when this shot is the same continuous moment as the shot before it: the same characters in the same place and the same action simply going on, seen by the camera at the same distance and angle with everyone staying in frame (a walk that goes on, a talk that goes on); "
                    "false for the first shot and whenever the place, the people, the action, the camera angle or the shot size changes (a close-up, an over-the-shoulder view, a tilt to the sky is a new shot)")         # asked only for a video with [director] chain on
 CONTINUES_SHOT = ("This shot continues the previous shot without a cut: the video keeps the previous shot's picture and only moves on, so keep the same place and the same people in the same places, and write in motion how the same action goes on; "
@@ -627,14 +604,6 @@ CONTINUES_SHOT = ("This shot continues the previous shot without a cut: the vide
 MUSIC_CLAUSE = (", \"music\" (ONLY when the request asks for background music, a song, a score or a soundtrack: {\"mood\": the style of the music as genre, instruments and tempo in about 15 words (for a sung song add: catchy chorus, warm vocals), "
                 "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}; "
                 "for every other request null)")
-MUSIC_CLAUSE_TQ = (", \"music\" (ONLY when the request asks for background music, a song, a score or a soundtrack: {\"mood\": the style of the music as genre, instruments and tempo in about 15 words: the genre the request names "
-                   "always wins; otherwise it follows the pace (action: upbeat pop or dance; presenting: light and steady under the voice; scenic: cinematic or ambient; calm: a gentle ballad); a catchy song is pop with a catchy chorus "
-                   "and the lead vocals up front; orchestral, ambient or chimes only when the request asks for them, "
-                   "\"bpm\": the tempo as a number that fits that style (a ballad 70-90, pop 110-130, dance 120-128), "
-                   "\"lyrics\": only when the request asks for a sung song: original lyrics about the video's subject, at most 900 characters, in [Verse 1], [Chorus], [Verse 2], [Chorus] blocks; the chorus is a hook of four short rhythmic lines that repeats unchanged and ends on the subject's name or the title; otherwise an empty string}; "
-                   "for every other request null)")       # [director] take_quality (owner 2026-11-26: "catchy" songs came out slow and instrumental; no tempo was ever sent)
-
-
 SET_FOCUS = (", \"set\" (does the request put its speakers or subject in ONE unchanging place seen from a camera that does not travel, such as a studio, room, desk, classroom or stage, with nothing saying they go anywhere else? Places that are only talked about or shown on a screen do not count: what counts is where the people and the camera are. "
              "If yes: a description of the empty place itself, its walls, furniture, equipment and light, in at most 40 words and without any person in it. If the piece moves between places, follows travel or shows different locations: an empty string)")
 NARRATORS_FOCUS = (", \"narrators\" (who speaks. When a person shown on screen speaks, such as a presenter, host, reporter, teacher or anchor, or the request names speakers by gender or role, list each one. A person shown on screen who is asked to report, explain or present something speaks it aloud, so they are a speaker: "
@@ -689,37 +658,27 @@ def mentioned(cast, ids, text):
     return out
 
 
-def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=None, place_nos=None):
+def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=None):
     max_refs = int((cfg.get("pipeline") or {}).get("max_refs_per_picture", 2))
     chain_on = bool(req.get("video")) and video.take_quality(cfg)          # the take improvements (natural pace, faces first, no slow-down budget), with or without chaining
-    budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], stitched=chain_on); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
+    budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], tempo_only=chain_on); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators] if len(narrators) >= 2 else []; emotions = list((cfg.get("emotions") or {}))
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
-    about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or (bool(p.get("needs_web")) and not (is_video and video.take_quality(cfg) and an.get("kind") == "story")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
+    about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or bool(p.get("needs_web")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
     fmt = shot_format(is_video, narrated, speakers, emotions, views_on, about_on, natural=chain_on)
-    repaired = []
     names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
            f"Decisions already made: {json.dumps(dec['decisions'], ensure_ascii=False)}\nStyle bible: {json.dumps(dec['style'], ensure_ascii=False)}\nRecurring elements: {json.dumps(dec.get('recurring', []), ensure_ascii=False)}\n"
            + (f"Kind of piece: {an.get('kind', 'explainer')}\nCast (their looks are added to every picture description automatically): {json.dumps([{k: c[k] for k in ('id', 'name', 'role', 'appearance')} for c in cast], ensure_ascii=False)}\n" if cast else "")
            + f"Material:\n{_facts(res)}\n")
-    set_all = set_no; pchain = picture_chain(cfg, req) and not set_all
     for k, sh in enumerate(an["shot_list"][:n], 1):
         t_shot = time.time()
-        stl = (an.get("storyline") or {}).get("shots") or []; set_no = set_all or ((place_nos or {}).get(stl[k - 1]["place"]) if len(stl) >= k else None)       # take quality: this shot's place picture is its room reference
-        chain_k = pchain and k > 1 and len(stl) >= k and stl[k - 1]["place"] == stl[k - 2]["place"] and stl[k - 1].get("size") == stl[k - 2].get("size") and not sh.get("continues"); chained = False      # a new place or a new shot size: drawn on its own (place picture + portraits), so the framing can change      # picture chain: the same place as the shot before
         ids = [i for i in sh.get("characters", []) if i in names]
         for pass_ in (1, 2):                                           # a second pass only when the scene shows a cast member the shot did not list: they come with their description and reference, or the picture model invents them
             order, labels = select_refs(cast, ids, k, max_refs)       # the photos of the people in THIS picture: as few as cover them
             cap_chars = cfg["limits"]["image_prompt_chars"]; clause_len = len(cfg["policy"].get("image_text", "")); clause_ref = ref_clause(cast, ids) if labels else ""
-            if chain_k:                                                    # picture chain: the photographed people's photos and the previous picture; no drawn portrait, no place picture
-                gated = [dict(c, photo=False) if c.get("portrait") else c for c in cast]; g_order, g_labels = select_refs(gated, ids, k, max_refs)
-                chained = len(g_order) < max_refs
-                if chained:
-                    order, labels = g_order, g_labels; clause_ref = ref_clause(gated, ids) if labels else ""
-                    prev_clause = PREV_REF.format(k=len(order) + 1) + (f" The change: {cut_clause(stl[k - 1]['change'], 120).rstrip('. ')}." if stl[k - 1].get("change") else ""); clause_ref = f"{clause_ref} {prev_clause}" if clause_ref else prev_clause
-            if not chained: order, clause_ref = with_set(order, clause_ref, set_no, max_refs, "room" if set_all else "place")                  # a fixed set: the room is one more reference
+            order, clause_ref = with_set(order, clause_ref, set_no, max_refs)                  # a fixed set: the room is one more reference
             people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]       # a subject's words are decided once for the video: every shot says the same
             line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
             if ids:                                                        # the people's words take what they need first, then the scene; the style (all but its look) gives way before either
@@ -733,71 +692,39 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             who = (f"Characters in this shot: {', '.join(names[i] for i in ids)}. Their looks are added to the picture description automatically, so refer to them by name only and say what each one does, where they stand and which way they face (keep their places consistent with the previous shot); never describe their faces or clothes again. " if ids
                    else ("No character is visible in this shot. " if cast else ""))
             o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
-                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{(FIXED_PLACE if set_all else PLACE_REF) if set_no else ''}{CONTINUES_SHOT if sh.get('continues') else ''}{start_note}{storyline_note(an.get('storyline'), k) if chain_on else ''}"
+                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{FIXED_PLACE if set_no else ''}{CONTINUES_SHOT if sh.get('continues') else ''}{start_note}"
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + (f"The goal ({an['goal']}), when it is in view, is ahead of the travellers in their direction, never behind them, always with its fixed form and place. " if chain_on and an.get("pace") == "action" and an.get("goal") else "")
-                + (NARRATION_CLEAR + f"The line fills its shot of about {video.clip_seconds(caps):.0f} seconds: {int(budget * FILL)}-{budget} characters. " if narrated and chain_on else "") + (PACE_RULES.get(an.get("pace") or "", "") if chain_on else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, tq=chain_on, prev_about=(out[-1].get("about") if out else None), min_chars=(int(budget * FILL) if chain_on and narrated else 0)))
-            if chain_on and narrated and isinstance(o.get("narration"), str) and len(o["narration"]) > int(budget * SLACK):
-                if log: log(f"  shot {k}: line of {len(o['narration'])} characters cut at a clause to {int(budget * SLACK)}")
-                o["narration"] = cut_clause(o["narration"], int(budget * SLACK))                     # never fail the job over one long line
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
             if not extra: break
             ids = ids + extra
             if log: log(f"  shot {k}: the scene also shows {', '.join(names[i] for i in extra)}: written again with them in the shot")
         view = (str(o.get("view") or "").strip().lower() if views_on else ""); view = view if view in VIEWS else ("front" if views_on else "")
-        if not chained and view not in ("", "front") and any(by_id[i].get("portrait") for i in ids):       # a reference carries its own camera angle: a rear / side / aerial shot is drawn from the scene and the words, without the portrait (a user's photos stay)
+        if view not in ("", "front") and any(by_id[i].get("portrait") for i in ids):       # a reference carries its own camera angle: a rear / side / aerial shot is drawn from the scene and the words, without the portrait (a user's photos stay)
             gated = [dict(c, photo=False) if c.get("portrait") else c for c in cast]
-            order, labels = select_refs(gated, ids, k, max_refs); clause_ref = ref_clause(gated, ids) if labels else ""; order, clause_ref = with_set(order, clause_ref, set_no, max_refs, "room" if set_all else "place")
+            order, labels = select_refs(gated, ids, k, max_refs); clause_ref = ref_clause(gated, ids) if labels else ""; order, clause_ref = with_set(order, clause_ref, set_no, max_refs)
             people = [{"label": labels.get(i) or by_id[i]["name"], "outfit": by_id[i]["appearance"], "fixed": True} for i in ids]; line = " ".join(f"{pe['label']}: {pe['outfit']}." for pe in people)
         raw, info = dict(o["scene"]), {}
         o["scene"] = fit_scene(cfg, o["scene"], lim_k, scene_cap_k, (lambda m, k=k: log(f"  shot {k}: {m.strip()}")) if log else None, info)
         composed = None
-        props = fixed_objects(dec.get("recurring"), o["scene"], an.get("goal", "")) if chain_on else []      # take quality: a recurring object or goal the scene shows gets its fixed words, like a character's cast line
         if ids:                                                        # a picture with people: write its final description from prioritised facts (what the user stated first, the director's own details first to go)
             place = an.get("place", ""); setting = compose.items_of(o["scene"]["setting"])
             if place and not compose.words(place) <= compose.words(o["scene"]["setting"]): setting = [place] + setting            # every picture says where it is
-            composed = compose.compose(people + props, o["scene"]["subject"], setting, o["scene"]["colors"], [(k2, dec["style"][k2]) for k2 in STYLE if dec["style"].get(k2)], cap_chars, clause_len, clause_ref,
-                                       an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room), keep_look=chain_on, min_words=3 if chain_on else 0)
+            composed = compose.compose(people, o["scene"]["subject"], setting, o["scene"]["colors"], [(k2, dec["style"][k2]) for k2 in STYLE if dec["style"].get(k2)], cap_chars, clause_len, clause_ref,
+                                       an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room))
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
-        if composed and chain_on:                                      # take quality: never send a damaged prompt (cut mid-word, no style, a squeezed character line)
-            composed["prompt"], composed["style"], fixes = check_prompt(composed["prompt"], composed.get("style", ""), dec["style"].get("look", ""), people, o["scene"])
-            if fixes: repaired.append(k); composed["repaired"] = fixes
-            if fixes and log: log(f"  shot {k}: prompt repaired: " + "; ".join(fixes))
-        if not composed and props:                                     # no people: the objects' fixed words lead the description, when they fit
-            ref_on = bool(clause_ref and (set_no or chained)); pl = " ".join(f"{x['label']}: {x['outfit']}." for x in props); txt = image_prompt(o["scene"], pl) + (" " + clause_ref if ref_on else "")
-            if len(txt) <= scene_cap_k + (len(clause_ref) + 1 if ref_on else 0): composed = {"prompt": txt, "dropped": []}
-            elif log: log(f"  shot {k}: the fixed object words did not fit and were left out")
-        if not composed and clause_ref and (set_no or chained): composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
+        if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"], wears=chain_on), **({"facing": facing} if facing else {}), **(storyline_expect(an["storyline"], k) if chain_on and an.get("storyline") else ({"pose": o["scene"]["subject"]} if chain_on and an.get("pace") == "action" else {})), **({"all": True} if chain_on and an.get("storyline") else {})}} if (order or (chain_on and an.get("storyline"))) and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
-        if chained: out[-1]["prev"] = True                              # picture chain: the pipeline adds the previous shot's final picture as the last reference
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {})}} if order and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         if sh.get("continues"):                                        # no picture of its own: the clip goes on from the take's first picture
             for k2 in ("refs", "expect"): out[-1].pop(k2, None)
             out[-1]["continues"] = True
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
-        if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {}), **({"expect": out[-1]["expect"]} if out[-1].get("expect") else {}), **({"continues": True} if out[-1].get("continues") else {}), **({"prev": True} if out[-1].get("prev") else {})}))          # the picture can be drawn now
-    if chain_on and log: log(f"  prompts repaired: {len(repaired)} of {len(out)}" + (f" (shots {', '.join(map(str, repaired))})" if repaired else ""))
+        if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {}), **({"expect": out[-1]["expect"]} if out[-1].get("expect") else {}), **({"continues": True} if out[-1].get("continues") else {})}))          # the picture can be drawn now
     return out
-
-
-def check_prompt(prompt, style, look, people, scene):
-    """[director] take_quality: the integrity of a composed picture prompt before it is sent. Repairs what it can and says what it did:
-    a prompt cut mid-word goes back to its last whole phrase; a missing style gets the look's core back; a character line squeezed to its name alone is reported (the composer refuses such rewrites)."""
-    fixes, src = [], compose.words(" ".join([str(v) for v in scene.values()] + [p.get("outfit", "") for p in people] + [p.get("label", "") for p in people] + [style or "", look or ""]))
-    last = (re.findall(r"[A-Za-z']+", prompt.rstrip(" .,;:")) or [""])[-1].lower()
-    if last and last not in src and not prompt.rstrip().endswith((".", ")", "!", "?")):
-        k = max(prompt.rfind(c) for c in ".;,"); prompt = (prompt[:k] if k > len(prompt) * 0.6 else prompt.rsplit(" ", 1)[0]).rstrip(" ,;:") + "."; fixes.append("cut mid-word, back to the last whole phrase")
-    core = compose.items_of(look)[0] if compose.items_of(look) else ""
-    if core and not (compose.words(core) <= compose.words(f"{prompt} {style}")): style = f"{core}, {style}".strip(" ,") if style else core; fixes.append("style was missing, the look put back")
-    for p in people:
-        if p.get("prop"): continue
-        own = compose.words(p.get("outfit", "")); kept = own & compose.words(prompt)
-        if own and len(kept) < min(3, len(own)): fixes.append(f"{p.get('label', '?')}: description squeezed to {len(kept)} of its words")
-    return prompt, style, fixes
 
 
 def image_prompt(scene, cast_line=""):
@@ -808,59 +735,6 @@ def image_prompt(scene, cast_line=""):
 
 
 def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k in ("look", "palette", "lighting", "camera")))
-
-
-PACES = ("action", "presenting", "scenic", "calm")
-RECURRING_TQ = ("\"recurring\": [one entry per object or landmark that appears in more than one shot, and always the goal when the subjects travel toward one (a finish line, a door, a summit): "
-                "{\"object\": its short name as the shots will call it, \"appearance\": its look and form in a few words, \"placement\": where it stands in the place, fixed for the whole piece "
-                "(for a goal: ahead in the direction of travel, for example strung across the path at its right end)}; empty if none]")      # [director] take_quality, owner 2026-11-26: the finish line changed form and place between shots
-
-
-DIRECTION_DECISION = ("The subjects travel, so one of the decisions is \"direction of travel\": which way they move across the frame in every shot (left to right, right to left, toward the camera or away from it); "
-                      "it stays the same in every shot.\n")      # [director] take_quality, pace action (owner 2026-11-26: runners faced away from the finish)
-GOAL_DECISION = ("They travel toward a goal ({goal}): it lies ahead in that direction, and it is written into recurring once with its exact form and placement.\n")
-PACE_FIELD = (", \"pace\" (the movement the piece needs, one of: \"action\" (the subjects move or travel: walking, running, dancing, racing, chasing, playing), \"presenting\" (someone talks to the camera "
-              "in one place: news, a teacher, a host, a guide explaining), \"scenic\" (places, landscapes, buildings or products, or an explainer without people), \"calm\" (a quiet, emotional or romantic moment, a portrait))")      # [director] take_quality
-GOAL_FIELD = (", \"goal\" (only when the request itself has the subjects travel TO something: the finish line of a race, a named place they walk, run or drive to, something they head toward; "
-              "its name in a few words. An empty string for a stroll, wandering, dancing, playing or any movement without a destination)")      # [director] take_quality, owner 2026-11-26: a goal is its own intent
-PACE_RULES = {                                                       # [director] take_quality: the motion of every shot follows the detected pace (owner 2026-11-26: Leo stood still in 3 of 7 shots and the video felt like slow motion)
-    "action": ("Pace of the piece: action. In this shot the subjects visibly move the whole time (walking, trotting, running, playing, dancing, travelling) with a natural gait, never standing still or holding a pose, and the camera tracks them. "
-               "Every moving subject faces and moves in the direction of travel fixed in the decisions; one who glances back still moves that way; "
-               "people whose faces matter are seen in a three-quarter front view in that direction. "),
-    "presenting": "Pace of the piece: presenting. The presenter speaks to the camera with natural gestures, head turns and expressions, staying where they are (seated or standing) unless the request has them walk; a slow camera push or drift is fine. ",
-    "scenic": "Pace of the piece: scenic. The camera moves through or around the scene (a pan, push, orbit or fly-over) and anything that naturally moves keeps moving (water, clouds, traffic, people in the distance). ",
-    "calm": "Pace of the piece: calm. Small, natural movement (breathing, a glance, a smile, hair in the wind, a slow step) and a gentle camera drift; stillness is fine. "}
-POSE = re.compile(r"\b(?:sitting|sits|seated|standing|stands|lying|lies|laying|kneeling|crouching|crouched|squatting|posture|pose|posing|leaning|reclining)\b", re.I)
-
-
-def strip_pose(subjects, query=""):
-    """[director] take_quality: a photo gives looks, never a pose. Each photo subject's look loses the comma-separated items that describe a pose (sitting, standing, posture...), unless the request itself asks for that pose
-    (Leo's "sitting posture" from his photo made every picture sit him down, and his clips had to animate a sitting dog into a trot)."""
-    asked = {w.lower() for w in POSE.findall(query or "")}
-    out = []
-    for subs in subjects or []:
-        new = []
-        for x in subs:
-            items = [i for i in compose.items_of(x.get("look", "")) if not POSE.findall(i) or {w.lower() for w in POSE.findall(i)} & asked]       # a pose item stays only when the request asks for that pose
-            new.append(dict(x, look=", ".join(items)))
-        out.append(new)
-    return out
-
-
-FILL = 0.75      # take quality: a line is at least this share of its budget, so spoken (at 0.92-1.15x) it fills its clip and the video keeps the requested length
-
-
-NARRATION_CLEAR = ("This shot's line is heard right after the lines above: write ONE complete sentence that makes sense on its own when heard, not a fragment or a headline; "
-                   "name the people and things it is about (for example the person's name, the company, the place) instead of he, she, it, they or this, unless the line just before named them; "
-                   "let it follow on from the line before, so the whole voice-over tells one connected story or explanation; and say something new: never restate a fact or idea a line above already said. ")      # [director] take_quality, owner 2026-11-26: lines were fragments with unclear he/it/they
-
-
-REALISM_DEFAULT = ("; photographic realism, real-looking people and places, unless the request itself asks for another look (animated, cartoon, anime, illustration, painting, 3D render, "
-                   "pixel art, claymation and the like); a tone such as dark, dramatic or light-hearted is lighting and mood, not a reason to leave realism")      # [director] take_quality, owner 2026-11-26: realistic unless asked otherwise
-
-
-VOICE_IN_CHARACTER = ("; but write \"<character name>, in the first person\" when a named or described character leads the piece and acts or explains on screen (a detective investigating, an explorer on a quest, a host, "
-                      "reporter, guide, historian, teacher or expert presenting or explaining): the lines are then that character speaking in their own manner and voice")      # [director] take_quality: a story led by Sherlock was told as flat fact narration by a neutral narrator
 
 
 FACES_PLAN = ("Every shot that shows a character from the attached photos shows their faces (front or three-quarter view): no shot from behind or over the shoulder, and no close-up that leaves their faces out "
@@ -896,135 +770,6 @@ def take_start(cast, ids):
     facing = [{"name": c["name"], "part": FACE_PART.get(c.get("kind", "person"), "face")} for c in subs]; parts = " and ".join(dict.fromkeys(f["part"] for f in facing))
     return (f"The video's clip starts from this picture and keeps to it: show {' and '.join(c['name'] for c in subs)} with their {parts} toward the camera (front or three-quarter view), never from behind; "
             "walking away or turning can come later in the motion. "), facing
-
-
-OBJECT_CHARS = 60      # an object's fixed words are short and are the first thing dropped when a picture's words do not fit (they must never push out the style or a character)
-
-
-STORYLINE_ASK = ("Write the STORYLINE of the whole piece before any shot is written: the script every shot will follow, so the pictures are one coherent story from start to end.\n"
-                 "Return JSON {{\"camera\": the ONE camera angle used in every shot (for example eye level from the side, slightly ahead of the subjects), unless the request itself asks for different angles, \"places\": [{{\"id\": a short handle, \"name\": its name, \"layout\": where the fixed things stand in it, in one sentence (paths, buildings, furniture, the goal), the same every time it is shown}}], "
-                 "\"shots\": [exactly {n} entries in order, {{\"place\": a place id, \"what\": what happens in this shot, one sentence, \"state\": how things stand in this shot: who is in frame and where each one is, "
-                 "which way they face and in what condition, and where the fixed things are, \"characters\": [the ids of the characters in frame], \"change\": what changes from the shot before (at most two of: a neighbouring place, the camera, the next step of the action), "
-                 "\"size\": the shot size, one of wide, medium, close, \"camera\": \"same\" (the one camera angle above; it may track the subjects), or another angle only when the request itself asks for it, \"background\": what is visible behind the subjects in this framing, from the place layout (the landmarks, the goal, the other characters there), \"world\": {{every cast id and every recurring object: {{\"at\": the place id where it is during this shot, in frame or not, \"condition\": its condition in a few words (awake, asleep, running, intact, broken)}}}}, \"moves\": [the ids of the characters or objects that go to another place in this shot]}}]}}.\n"
-                 "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; every shot shows the lead (and the people from the attached photos), "
-                 "the other characters only when the shot needs them; a shot without any character only when the request itself asks for scenery; "
-                 "carry everything that does not change over to the next shot unchanged (positions, clothes, props, light, time); keep the direction of travel and the place layouts fixed; "
-                 "keep the one camera angle in every shot unless the request asks for different angles (a new angle is a new chance to distort people); if the request fixes the camera, every shot uses that camera; the shot size changes by at most one step between neighbouring shots (wide, medium, close: never wide straight to close or back) and stays the same for several shots in a row while the same action goes on in the same place (change it when the story moves to a new moment, not every shot); "
-                 "a closer shot still shows behind the subjects what the layout puts there; "
-                 "the world is one state that each shot changes by its own event only: every character and object keeps its place and condition from the shot before (asleep, waiting, fallen behind, intact) until a shot changes it, "
-                 "and a shot takes place where its characters are: nobody acts, wakes or arrives in a place they are not.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
-
-
-def storyline(cfg, req, p, an, dec, n, log=None):
-    """[director] take_quality: the whole piece as one script, written once (places with fixed layouts; per shot: what happens, the state in frame, the characters, the change, the camera). Every shot is then written from
-    its own entry and the one before. The document can be long (it is for the writer, never sent to the 3090). None when it cannot be written: the shots are then written as before."""
-    ids = {c["id"] for c in dec.get("cast") or []}; asked = set()
-    def check(o):
-        if not isinstance(o, dict) or not isinstance(o.get("shots"), list) or len(o["shots"]) < n: return f"shots needs exactly {n} entries"
-        if not all(isinstance(x, dict) and _s(x, "what") and _s(x, "state") for x in o["shots"][:n]): return "every shot needs what and state"
-        sizes = [SIZES.get(str(x.get("size") or "").strip().lower()) for x in o["shots"][:n]]
-        jumps = [k + 2 for k in range(n - 1) if sizes[k] is not None and sizes[k + 1] is not None and abs(sizes[k + 1] - sizes[k]) > 1]
-        if jumps and "size" not in asked: asked.add("size"); return f"shots {', '.join(map(str, jumps))} jump two shot sizes from the shot before (wide to close or back): change the sizes so that neighbouring shots differ by at most one step"
-        bad = world_errors(o["shots"][:n], ids)
-        if bad and "world" not in asked: asked.add("world"); return "the world state does not hold together: " + "; ".join(bad[:6]) + ". Fix the places, the shots or the moves so that everything stays where it was until a shot moves it, and each shot takes place where its characters are"
-        return None
-    try:
-        o = llm.ask_json(cfg["llm"], "You are the film director writing the storyline and continuity of a short video before it is shot.",
-            f"Request: {req['query']}\nKind: {an.get('kind')}; pace: {an.get('pace') or '-'}; goal: {an.get('goal') or 'none'}\nIntent: {an['intent']}\nRules: {json.dumps(an['rules'], ensure_ascii=False)}\n"
-            f"Decisions: {json.dumps(dec['decisions'], ensure_ascii=False)}\nLook: {dec['style'].get('look', '')}\nRecurring objects: {json.dumps(dec.get('recurring', []), ensure_ascii=False)}\n"
-            f"Cast: {json.dumps([{k: c[k] for k in ('id', 'name', 'appearance')} for c in dec.get('cast') or []], ensure_ascii=False)}\n"
-            f"Shot list: {json.dumps([{'topic': x['topic'], 'purpose': x['purpose']} for x in an['shot_list'][:n]], ensure_ascii=False)}\n\n" + STORYLINE_ASK.format(n=n),
-            temperature=0.4, max_tokens=6000, check=check)
-    except Exception as e:                                                       # noqa: BLE001  any failure: the shots are written as before, the job goes on
-        if log: log(f"  storyline could not be written ({str(e)[:100]}): shots are written one by one as before")
-        return None
-    places = {str(x.get("id")): {"name": " ".join(str(x.get("name") or "").split())[:60], "layout": " ".join(str(x.get("layout") or "").split())[:300]} for x in o.get("places") or [] if isinstance(x, dict) and x.get("id")}
-    shots = []
-    for x in o["shots"][:n]:
-        shots.append({"place": str(x.get("place") or ""), **{f: " ".join(str(x.get(f) or "").split())[:400] for f in ("what", "state", "change", "camera", "background")}, "size": str(x.get("size") or "").strip().lower()[:10],
-                      "characters": [i for i in (x.get("characters") if isinstance(x.get("characters"), list) else []) if i in ids],
-                      **({"world": {str(i)[:40]: {"at": str(v.get("at") or "")[:40], "condition": " ".join(str(v.get("condition") or "").split())[:60]} for i, v in list(x["world"].items())[:8] if isinstance(v, dict)}} if isinstance(x.get("world"), dict) else {})})
-    cam = " ".join(str(o.get("camera") or "").split())[:160]
-    for x in shots:
-        if cam and (not x["camera"] or x["camera"].lower().startswith("same")): x["camera"] = cam            # one camera angle for the piece
-    if log: log(f"  storyline written: {len(places)} place(s), {len(shots)} shots" + (f", camera: {cam}" if cam else ""))
-    return {"places": places, "shots": shots, "camera": cam}
-
-
-SIZES = {"wide": 0, "medium": 1, "close": 2}
-
-
-def world_errors(shots, ids):
-    """[director] take_quality: the storyline's world state, shot by shot: a character in frame is at the shot's place, and a character or object changes place only in a shot that moves it. Shots without "world" are not judged."""
-    bad, last = [], {}
-    for k, x in enumerate(shots, 1):
-        w = x.get("world") if isinstance(x.get("world"), dict) else None
-        if not w: continue
-        at = {str(c): str(v.get("at")) for c, v in w.items() if isinstance(v, dict) and v.get("at")}; moves = {str(m) for m in (x.get("moves") if isinstance(x.get("moves"), list) else [])}
-        for c in (x.get("characters") if isinstance(x.get("characters"), list) else []):
-            if c in ids and at.get(c) and at[c] != x.get("place"): bad.append(f"shot {k}: {c} is in frame but is at {at[c]}, not at {x.get('place')}")
-        for c, pl in at.items():
-            if c in last and last[c] != pl and c not in moves: bad.append(f"shot {k}: {c} is at {pl} but was at {last[c]} and nothing moved it")
-            last[c] = pl
-    return bad
-PLACE_REF = ("This shot's place is shown in a reference picture (drawn once, empty): keep its layout and landmarks; the setting names the same place in the same words, and only the camera and the subjects change. ")
-
-
-def storyline_expect(st, k):
-    """[director] take_quality: what the supervisor checks a picture against: its storyline place, the state in frame, what must be behind the subjects and the shot size."""
-    x = st["shots"][k - 1]; pl = st["places"].get(x["place"], {})
-    return {"place": pl.get("name") or x["place"], "pose": f"{x['state']}" + (f" Behind them: {x['background']}." if x.get("background") else "") + (f" Shot size: {x['size']}." if x.get("size") else ""), "all": True}
-
-
-def place_masters(cfg, an, dec, taken, n):
-    """[director] take_quality: one empty picture per storyline place used by two or more shots, drawn first and sent with every shot in that place as its place reference (the fixed-set mechanism, one per place).
-    Returns ([reference entries], {place id: number}); nothing when there is a single fixed set, no storyline or no reference backend."""
-    st = an.get("storyline")
-    if not st or an.get("set") or not fixed_set_on(cfg, n): return [], {}
-    uses = collections.Counter(x["place"] for x in st["shots"]); look = portrait_look(dec["style"].get("look", "")); out, nos = [], {}
-    for pid, cnt in uses.items():
-        pl = st["places"].get(pid)
-        if cnt < 2 or not pl or not pl.get("layout"): continue
-        num = taken + len(out) + 1; nos[pid] = num
-        out.append({"number": num, "id": f"place_{pid}", "name": pl.get("name") or pid, "set": True,
-                    "prompt": f"{pl.get('name') or pid}, the complete scene: {pl['layout'].rstrip('. ')}. The whole place fills the frame, with its ground, its surroundings and its sky or walls; never a plain or white background, never an object alone. "
-                              f"No people and no animals. Wide view, soft even light, sharp focus" + (f", {look}" if look else ""), "check": pl.get("name") or pid, "empty": True})
-    return out, nos
-
-
-def storyline_note(st, k):
-    """[director] take_quality: what shot k (1-based) is written from: the shot before, this shot, the place layout, and the next shot's event (not to be shown yet)."""
-    if not st: return ""
-    def one(x): pl = st["places"].get(x["place"], {}); return (f"{x['what']} State: {x['state']} Place: {pl.get('name', x['place'])} ({pl.get('layout', '')}). Shot size: {x.get('size') or '-'}; camera: {x['camera']}."
-                                                                 + (f" Behind the subjects: {x['background']}." if x.get("background") else "")
-                                                                 + (" The world now: " + "; ".join(f"{c} at {(st['places'].get(v['at']) or {}).get('name', v['at'])}" + (f", {v['condition']}" if v.get("condition") else "") for c, v in x["world"].items()) + "." if x.get("world") else ""))
-    cur = st["shots"][k - 1]; prev = st["shots"][k - 2] if k > 1 else None; nxt = st["shots"][k] if k < len(st["shots"]) else None
-    return ("STORYLINE. " + (f"The shot before: {one(prev)} " if prev else "") + f"THIS SHOT: {one(cur)} " + (f"Change from the shot before: {cur['change']}. " if prev and cur.get("change") else "")
-            + (f"The next shot will show: {nxt['what']} Do not show that yet. " if nxt else "")
-            + "Write this shot exactly as the storyline says: the same people in frame, positions, states, place layout and camera; add no event, person or object from other shots. ")
-
-
-def fixed_objects(recurring, scene, goal=""):
-    """[director] take_quality: the recurring objects (with a placement) that this scene names, as cast-like entries {label, outfit, fixed} whose words are identical in every picture that shows them."""
-    text = compose.words(" ".join(str(scene.get(f, "")) for f in ("subject", "setting")))
-    out = []
-    for r in recurring if isinstance(recurring, list) else []:
-        if not isinstance(r, dict) or not isinstance(r.get("object"), str) or not r["object"].strip(): continue
-        name = {w for w in compose.words(r["object"]) if len(w) > 2}
-        if not name or not name <= text: continue
-        words = ", ".join(x.strip(" .") for x in (str(r.get("appearance") or ""), str(r.get("placement") or "")) if x.strip(" ."))
-        if words: out.append({"label": r["object"].strip()[:40], "outfit": _cut(words, OBJECT_CHARS), "prop": True, "goal": bool(goal and compose.words(goal) & name)})
-    out.sort(key=lambda x: not x["goal"])
-    return out[:2]
-
-
-def continuity(shot_list, st, log=None):
-    """[director] chain with a storyline: a shot continues the one before (one take, its clip goes on from where the last one ended, no restart from a new picture) when the storyline keeps the same place, shot size and characters.
-    Measured 2026-11-26: every cut of a 13-picture stroll jumped back to where the previous clip had started (cut 45 vs 5 per frame inside a clip)."""
-    for k, sh in enumerate(shot_list):
-        a, b = (st[k - 1] if 0 < k <= len(st) else None), (st[k] if k < len(st) else None)
-        sh["continues"] = bool(a and b and a["place"] == b["place"] and a.get("size") == b.get("size") and sorted(a.get("characters") or []) == sorted(b.get("characters") or []))
-    mark_continues(shot_list, True, log)
 
 
 def mark_continues(shot_list, on, log=None):
@@ -1064,33 +809,23 @@ def _direct(job, cfg, caps, feed):
     job.log(f"  analyzed: {an['kind']}, {len(an['rules'])} rules, {len(an['open_details'])} open details, " + (f"cast: {', '.join(c['name'] + ' (' + c['origin'] + ')' for c in an['characters'])}" if an["characters"] else "no characters"))
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
-    an["storyline"] = storyline(cfg, req, p, an, dec, n, job.log) if req.get("video") and video.take_quality(cfg) else None
-    if an["storyline"]: (job.dir / "director").mkdir(exist_ok=True); job.write("director/00_storyline.json", an["storyline"])        # available at once (a watcher can show it before the pictures)
-    if an["storyline"]:
-        for sh, x in zip(an["shot_list"][:n], an["storyline"]["shots"]):
-            if dec.get("cast") and x["characters"]: sh["characters"] = x["characters"]                 # in frame: who the storyline puts there; a shot it left empty keeps the shot list's (the lead), as the old rule says
-        if req.get("video") and video.chained(cfg): continuity(an["shot_list"][:n], an["storyline"]["shots"], job.log)
     portraits = portrait_subjects(cfg, req, an, dec, n)
     room = set_master(cfg, an, dec, len(req.get("references") or []) + len(portraits), n)
     if room: portraits.append(room); job.log("  fixed set (drawn first, the room for every picture): " + an["set"][:90])
-    places, place_nos = place_masters(cfg, an, dec, len(req.get("references") or []) + len(portraits), n) if req.get("video") and video.take_quality(cfg) else ([], {})
-    if places: portraits.extend(places); job.log("  place pictures (drawn first, the place reference for its shots): " + ", ".join(f"{x['name']} (reference image {x['number']})" for x in places))
     if portraits:
         job.log("  portraits to draw first (the reference for every picture that shows them): " + ", ".join(f"{x['name']} (reference image {x['number']})" for x in portraits))
         if feed: feed(("portraits", portraits))
-    photo_subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []
-    if photo_subjects and req.get("video") and video.take_quality(cfg): photo_subjects = strip_pose(photo_subjects, req.get("query", ""))      # the clean reference is drawn from the looks too
-    cleans = clean_references(cfg, req, an, photo_subjects)
+    cleans = clean_references(cfg, req, an, describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [])
     if cleans:
         job.log("  clean reference(s) to draw first (the photo of an animal or thing, alone on a plain background, replaces the photo as the reference): photo " + ", ".join(str(c["number"]) for c in cleans))
         if feed: feed(("cleans", cleans))
     if feed: feed(("style", style_line(dec["style"])))
-    sh = shots(cfg, caps, req, p, an, dec, res, n, sat, job.log, feed, room["number"] if room else None, place_nos); job.log(f"  wrote {len(sh)} shot specs (shot calls averaged {sum(x['secs'] for x in sh) / max(1, len(sh)):.1f}s)")
+    sh = shots(cfg, caps, req, p, an, dec, res, n, sat, job.log, feed, room["number"] if room else None); job.log(f"  wrote {len(sh)} shot specs (shot calls averaged {sum(x['secs'] for x in sh) / max(1, len(sh)):.1f}s)")
     (job.dir / "director").mkdir(exist_ok=True)                       # every step's output, for debugging: what each call produced, before the next step touched it
     job.write("director/01_analyze.json", an); job.write("director/02_decide.json", dec); job.write("director/03_budget.json", prompt_budget(cfg, dec)); job.write("director/04_shots.json", sh)
     job.write("research.json", res)
     job.write("direction.json", {"title": an["title"], "intent": an["intent"], "audience": an.get("audience"), "rules": an["rules"], "open_details": an["open_details"], "decisions": dec["decisions"],
-                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], **({"pace": an["pace"]} if an.get("pace") else {}), **({"storyline": an["storyline"]} if an.get("storyline") else {}), "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
+                                 "style": dec["style"], "style_line": style_line(dec["style"]), "recurring": dec.get("recurring", []), "kind": an["kind"], "narration_voice": an["narration_voice"], "cast": dec["cast"], "shots": sh, **({"narrators": an["narrators"]} if an["narrators"] else {}), **({"music": want} if want else {})})
     job.write("items.json", {**({"portraits": portraits} if portraits else {}), **({"cleans": cleans} if cleans else {}), "title": an["title"], "cast": [{k: c[k] for k in ("id", "name", "origin", "role", "appearance") + (("photo", "photos") if c.get("photo") else ())} for c in dec["cast"]],
-                             "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {}), **({"expect": x["expect"]} if x.get("expect") else {}), **({"continues": True} if x.get("continues") else {}), **({"prev": True} if x.get("prev") else {})} for x in sh]})
+                             "items": [{"topic": x["topic"], "caption": x["caption"], "image_prompt": x.get("prompt") or image_prompt(x["scene"], x.get("cast_line", "")), **({"style": x["style"]} if "style" in x else {}), **({"characters": x["characters"]} if x.get("characters") is not None and dec["cast"] else {}), **({"refs": x["refs"]} if x.get("refs") else {}), **({"expect": x["expect"]} if x.get("expect") else {}), **({"continues": True} if x.get("continues") else {})} for x in sh]})
     if feed: feed(("end",))

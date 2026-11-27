@@ -27,7 +27,7 @@ def fake_with_narrators(narrators, seen=None, speakers=("ana", "ben"), emotion="
         if "ONE shot" in system:
             seen is not None and seen.append((system, user))
             o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "slow pan", "narration": "short line", "speaker": speakers[n[0] % len(speakers)], "emotion": emotion}; n[0] += 1
-            err = check(o) if check else None; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; assert err is None, err; return o
+            err = check(o) if check else None; err = check(o) if err and "repeats line" in err else err; assert err is None, err; return o
         return base(c, system, user, temperature, max_tokens, check, attempts)
     return fake
 
@@ -117,7 +117,7 @@ class DirectorWithNarrators(unittest.TestCase):
             job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "mysterious", "narrated": True}); job.write("research.json", [])
             director.direct(job, CFG, CAPS)
         an = [u for s, u in seen if "before anything is drawn. First" in s][0]
-        self.assertIn(director.NARRATORS_CLAUSE, an); self.assertEqual(H(an.replace(director.NARRATORS_CLAUSE, "").replace(director.MUSIC_CLAUSE_TQ, "").replace(director.MUSIC_CLAUSE, "").replace(director.PACE_FIELD, "").replace(director.GOAL_FIELD, "").replace(director.KEEP_IN_VIEW, "").replace(director.VOICE_IN_CHARACTER, "")), OLD_NARRATED_ANALYZE_HASH)
+        self.assertIn(director.NARRATORS_CLAUSE, an); self.assertEqual(H(an.replace(director.NARRATORS_CLAUSE, "").replace(director.MUSIC_CLAUSE, "").replace(director.KEEP_IN_VIEW, "")), OLD_NARRATED_ANALYZE_HASH)
 
     def test_no_narrators_keeps_the_old_shape(self):
         for raw in ([], None):

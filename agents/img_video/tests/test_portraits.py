@@ -35,7 +35,7 @@ def neutral_scenes(fake):
     def wrapped(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if "ONE shot" in system:
             o = {"rules_applied": "r", "scene": {"subject": "Two figures stand in a torch-lit corridor", "setting": "stone corridor, low angle", "colors": "warm orange, deep blue"}, "caption": "cap", "motion": "pan", "narration": "line"}
-            err = check(o) if check else None; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; err = check(o) if err and ("repeats line" in err or "too short" in err) else err; assert err is None, err; return o
+            err = check(o) if check else None; err = check(o) if err and "repeats line" in err else err; assert err is None, err; return o
         return fake(c, system, user, temperature, max_tokens, check, attempts)
     return wrapped
 

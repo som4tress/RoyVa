@@ -125,8 +125,7 @@ class DirectorComposeTests(unittest.TestCase):
             else: o = {"rules_applied": "r", "scene": {"subject": "They stroll hand in hand", "setting": "cobblestone street, wide shot", "colors": "gold, red"}, "caption": "c", "motion": "pan", "narration": "line"}
             if check:
                 err = check(o)
-                if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): err = check(o)                      # the model keeps its answer; the check asks only once
-                if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): err = check(o)                      # the model keeps its answer; the check asks only once
+                if err and ("every shot must show" in err or "repeats line" in err): err = check(o)                      # the model keeps its answer; the check asks only once
                 assert err is None, err
             return o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):

@@ -104,10 +104,8 @@ class ListSource:
 
 class FeedSource:
     """The shots of a director that is still writing: each arrives (put) as soon as it is final, so pictures can be drawn while the next shot is being written. Messages: ("style", line), ("shot", item), ("end",), ("error", text)."""
-    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []; self.stopped = False
-    def put(self, msg):
-        if self.stopped: raise RuntimeError("stopped: the picture stage failed")              # the director stops at its next shot instead of writing the rest for nothing
-        self.q.put(msg)
+    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []
+    def put(self, msg): self.q.put(msg)
     def _take(self):
         msg = self.q.get()
         if msg[0] == "error": raise RuntimeError("the director failed: " + str(msg[1])[:300])
@@ -165,12 +163,6 @@ def _images(job, cfg, caps, source):
             prompt = ", ".join(part for part in (p["prompt"], cfg["policy"].get("image_text")) if part); seed = int(fingerprint([job.id, "portrait", p["number"]]), 16) % 2**31
             pw, ph = sheet_size(w, h) if p.get("sheet") else (w, h)
             png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, seed); render += secs
-            for attempt in range(1, 3) if p.get("check") else ():        # a place picture: a complete, empty scene (no people or animals, never an object alone on a plain background); redrawn up to twice
-                try: ok, problems = verify.check_picture(cfg["llm"], png, {"place": p["check"], **({"empty": True} if p.get("empty") else {})})
-                except Exception as e: job.log(f"  place picture {p['number']}: check skipped ({str(e)[:80]})"); break      # noqa: BLE001
-                if ok: break
-                job.log(f"  place picture {p['number']}: " + "; ".join(problems)[:160] + " (redrawn)")
-                png, secs = comfy.generate_image(base, cfg["comfy"], prompt, pw, ph, int(fingerprint([job.id, "portrait", p["number"], attempt]), 16) % 2**31); render += secs
             (job.dir / "portraits" / f"{p['number']}.png").write_bytes(png); job.log(f"  portrait {p['number']} of {p['name']} in {secs:.1f}s (the reference for the pictures that show them)")
     replaced = {}; cleans = sorted(getattr(source, "cleans", None) or [], key=lambda c: c["number"])
     if cleans:                                                          # a photo of an animal or thing is redrawn alone on a plain background first; that picture replaces the photo as the reference (a failure keeps the photo: the job goes on)
@@ -182,52 +174,23 @@ def _images(job, cfg, caps, source):
                 png, secs = comfy.generate_image(base, cfg["comfy"], ", ".join(part for part in (c["prompt"], cfg["policy"].get("image_text")) if part), w, h, int(fingerprint([job.id, "clean", k]), 16) % 2**31, refs=[orig]); render += secs
                 (job.dir / "clean" / f"{k}.png").write_bytes(png); replaced[k] = job.dir / "clean" / f"{k}.png"; job.log(f"  clean reference of photo {k} in {secs:.1f}s (replaces the photo as the reference)")
             except (comfy.ComfyError, OSError, IndexError) as e: job.log(f"  clean reference of photo {k} failed ({str(e)[:80]}): the original photo is used")
-    pipelined = bool(req.get("video")) and video.take_quality(cfg); pending = None; checker = ThreadPoolExecutor(1)
-
-    def finish(i, x, retries, tries, png, fut, t0, draw):
-        """Collects a pipelined first check; on failure the picture is redrawn now (attempts 2..), each checked in turn, keeping the draw with the fewest problems. Returns the extra render seconds."""
-        try: ok, problems = fut.result()
-        except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); return 0.0          # noqa: BLE001  a check that cannot run never fails or delays the job
-        tries.append({"attempt": 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t0, 1)}); drawn = [(len(problems), 0, png)]; extra = 0.0
-        job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if retries else "")))
-        for attempt in range(1, 1 + retries):
-            if ok: break
-            png, secs = draw(attempt); extra += secs; t1 = time.time()
-            try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
-            except Exception as e: job.log(f"    check {i}: skipped ({str(e)[:80]})"); return extra      # noqa: BLE001
-            tries.append({"attempt": attempt + 1, "ok": ok, "problems": problems, "check_secs": round(time.time() - t1, 1)}); drawn.append((len(problems), attempt, png))
-            job.log(f"    check {i}: " + ("matches" if ok else "; ".join(problems)[:200] + (" (redrawn once more)" if attempt < retries else "")))
-        if not ok:
-            best = min(drawn, key=lambda t: (t[0], -t[1])); (job.dir / "images" / f"{i:02d}.png").write_bytes(best[2]); job.log(f"    check {i}: no draw passed; kept attempt {best[1] + 1} ({best[0]} problem(s))")
-        return extra
-
     for i, x in source.items():
-        if (x.get("continues") or x.get("prev")) and pending and pending[0] == i - 1: render += finish(*pending); pending = None          # a continuing shot copies the picture before it: that picture must be final
         if x.get("continues") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file():          # a shot that continues the one before has no picture of its own: its clip goes on from the take's first picture
             shutil.copyfile(job.dir / "images" / f"{i - 1:02d}.png", job.dir / "images" / f"{i:02d}.png"); job.log(f"  image {i}/{n}: continues shot {i - 1} (not drawn)"); progress.update(pictures_done=i, pictures_total=n); continue
         if x.get("refs") and ref_names is None:                         # the first picture that shows the person: put their photo(s) on the server once for the whole job
             if local or comfy.backend(cfg["comfy"]) != "qwen-image-21": raise comfy.ComfyError("reference photos need the qwen-image-21 picture backend on the 3090")
             ref_names = [comfy.upload(base, p.read_bytes(), f"ref_{job.id[:24]}_{k}{p.suffix}") for k, p in enumerate([replaced.get(j, q) for j, q in enumerate(job.reference_paths(), 1)] + [job.dir / "portraits" / f"{p['number']}.png" for p in portraits], 1)]       # the user's photos first, then the portraits: the numbers the shots carry
             job.log(f"  reference image(s) uploaded: {len(ref_names)}" + (f" ({len(portraits)} portrait(s))" if portraits else ""))
-        prev_name = None
-        if x.get("prev") and i > 1 and (job.dir / "images" / f"{i - 1:02d}.png").is_file() and not local and comfy.backend(cfg["comfy"]) == "qwen-image-21":      # picture chain: the previous shot's final picture is the last reference
-            prev_name = comfy.upload(base, (job.dir / "images" / f"{i - 1:02d}.png").read_bytes(), f"prev_{job.id[:24]}_{i - 1:02d}.png")
         cur, tries = x["image_prompt"], []
-        pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and (bool(x.get("refs")) or bool((x.get("expect") or {}).get("all"))) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
+        pc = cfg.get("pipeline") or {}; narrow = bool(pc.get("picture_check", True)) and not ver["enabled"] and not local and bool(x.get("refs")) and bool(x.get("expect"))       # only a picture that carries references: the reference's own background leaks, a subject can be swapped for a second figure
         retries = (max(int(pc.get("picture_check_retries", 1)), 2) if video.take_quality(cfg) and req.get("video") else int(pc.get("picture_check_retries", 1))) if narrow else (ver["retries"] if ver["enabled"] else 0)      # take quality: 2 redraws (the take path's measured setting)
-        def draw(attempt, x=x, i=i, cur=cur, prev_name=prev_name):
-            prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
-            seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
-            png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": ([ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)] if x.get("refs") else []) + ([prev_name] if prev_name else [])} if x.get("refs") or prev_name else {}))
-            (job.dir / "images" / f"{i:02d}.png").write_bytes(png); job.log(f"  image {i}/{n} in {secs:.1f}s: {x['topic'][:70]}" + (f" (attempt {attempt + 1})" if attempt else "")); progress.update(pictures_done=i, pictures_total=n)
-            return png, secs
-        if narrow and pipelined:                                            # take quality: the first draw's check runs on this machine while the 3090 draws the next picture; a failed check is redrawn when it is collected
-            png, secs = draw(0); render += secs
-            if pending: render += finish(*pending)
-            pending = (i, x, retries, tries, png, checker.submit(verify.check_picture, cfg["llm"], png, x["expect"]), time.time(), draw); report[str(i)] = tries; continue
         drawn = []                                                                                           # (problems, png) of each checked attempt: a picture that never passes keeps the attempt with the fewest problems
         for attempt in range(1 + retries):
-            png, secs = draw(attempt); render += secs
+            prompt = ", ".join(part for part in (cur.rstrip(". "), x.get("style", style), cfg["policy"].get("image_text")) if part)       # a picture may carry its own (shortened) style
+            seed = int(fingerprint([job.id, i] if attempt == 0 else [job.id, i, attempt]), 16) % 2**31
+            png, secs = local_sd.generate_image(cfg["local"], prompt, w, h, seed, job.log) if local else comfy.generate_image(base, cfg["comfy"], prompt, w, h, seed, **({"refs": [ref_names[k - 1] for k in x["refs"] if 1 <= k <= len(ref_names)]} if x.get("refs") else {}))
+            render += secs
+            (job.dir / "images" / f"{i:02d}.png").write_bytes(png); job.log(f"  image {i}/{n} in {secs:.1f}s: {x['topic'][:70]}" + (f" (attempt {attempt + 1})" if attempt else "")); progress.update(pictures_done=i, pictures_total=n)
             if narrow:
                 t0 = time.time()
                 try: ok, problems = verify.check_picture(cfg["llm"], png, x["expect"])
@@ -245,8 +208,6 @@ def _images(job, cfg, caps, source):
             if ok or attempt == ver["retries"]: break
             cur = verify.fix_prompt(cfg["llm"], cur, x["caption"], problems)
         report[str(i)] = tries
-    if pending: render += finish(*pending)
-    checker.shutdown(wait=False)
     job.write("verify.json", report)
     return render
 
@@ -267,8 +228,6 @@ VIDEO_V = {"storyboard": 2, "voice": 1, "clips": 1, "video": 3}
 def run(job, cfg, caps, stop_after=None, with_video=False):
     req = job.state["request"]; llm_id = cfg["llm"]["model"]; lock = job.lock(); job.state["status"] = "running"; job.save()
     try:
-        if cfg["image"]["backend"] == "comfy" and stop_after not in ("plan", "research", "direct") and job.state["stages"].get("images", {}).get("status") != "done":
-            comfy.preflight(cfg["comfy"]["url"], cfg["comfy"])                     # fail in seconds when the 3090 cannot be reached, before minutes of research and directing
         _stages(job, cfg, caps, req, llm_id, stop_after)
         if with_video and stop_after in (None, "storyboard", "voice", "clips", "video"): _video_stages(job, cfg, caps, req, llm_id, stop_after)
         job.state["status"] = "done" if stop_after is None else f"stopped after {stop_after}"; job.save()
@@ -279,7 +238,7 @@ def run(job, cfg, caps, stop_after=None, with_video=False):
 
 
 def _direct_inputs(base, job, cfg, caps, req, pl):
-    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, stitched=bool(req.get("video")) and video.take_quality(cfg)),
+    return dict(base, v=V["direct"], video=bool(req.get("video")), plan=pl, research=fingerprint(job.read("research.json")), policy=policy_text(cfg), budget=video.narration_budget(caps, tempo_only=bool(req.get("video")) and video.take_quality(cfg)),
                 cap=cfg["limits"]["image_prompt_chars"], image_text=cfg["policy"].get("image_text", ""), director=cfg.get("director", {}))
 
 
@@ -307,11 +266,10 @@ def _direct_and_images_streaming(job, cfg, caps, req, base, dir_in):
     with ThreadPoolExecutor(1) as ex:
         fd = ex.submit(job.run_stage, "direct", dir_in, lambda: director.direct(job, cfg, caps, feed=src.put), ["items.json", "direction.json"])
         try: render = images(job, cfg, caps, src)
-        except Exception as e: err = e; src.stopped = True; job.log(f"  picture stage failed ({str(e)[:120]}): stopping the director")       # noqa: BLE001  fail fast: the director stops at its next shot
+        except Exception as e: err = e                                              # noqa: BLE001
         try: fd.result()                                                            # the director's own error wins over the picture stage's
         except Exception:
-            if err is None:
-                job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": "the director failed"}; job.save(); raise
+            job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": "the director failed"}; job.save(); raise
     if err:
         job.state["stages"]["images"] = {"status": "failed", "fp": "streaming", "error": str(err)[:300]}; job.state["status"] = "failed"; job.save(); raise err
     it = job.read("items.json"); fp = fingerprint(_images_inputs(base, cfg, req, it, job.read("direction.json")["style_line"], caps, job))       # the same fingerprint the sequential path computes, so a resume reuses the pictures
@@ -371,21 +329,19 @@ def _video_stages(job, cfg, caps, req, llm_id, stop_after):
     """storyboard -> (voice on this machine's CPU, in a thread) || (clips on the 3090) -> video. Each stage is resumable by input fingerprint like the image stages."""
     base = {"llm": llm_id}; imgs = job.state["stages"]["images"]["fp"]; vd = video.vdir(job)
     job.run_stage("storyboard", dict(base, v=VIDEO_V["storyboard"], narrated=job.read("plan.json").get("narrated", True), images=imgs, items=fingerprint(job.read("direction.json")), budget=video.narration_budget(caps), sizes=caps["video"]["sizes"][req["aspect"]]),
-                  lambda: video.storyboard(job, cfg, caps, defer_music=video.take_quality(cfg)), ["video/storyboard.json"])
+                  lambda: video.storyboard(job, cfg, caps), ["video/storyboard.json"])
     if stop_after == "storyboard": return
     sb = job.read("video/storyboard.json"); ids = [s["i"] for s in sb["shots"]]; narrated = sb.get("narrated", True)
     vin = _voice_inputs(cfg, sb)
     cin = dict(v=VIDEO_V["clips"], shots=[(s["i"], s["motion"]) for s in sb["shots"]], images=imgs, wan=cfg["wan"], size=sb["wan"], frames=caps["video"]["frames"],
                **({"chain": video.chain_setting(cfg), "takes": cfg.get("takes"), "continues": [bool(s.get("continues")) for s in sb["shots"]]} if video.take_quality(cfg) else {}))      # chaining: the take settings and the grouping decide the clips
-    with ThreadPoolExecutor(2) as ex:
+    with ThreadPoolExecutor(1) as ex:
         fv = ex.submit(job.run_stage, "voice", vin, lambda: video.voice(job, cfg, caps), [f"video/say{i}.wav" for i in ids]) if narrated else None       # a silent video has no voice stage
-        fm = ex.submit(job.run_stage, "music", dict(v=1, plan=sb["music_plan"], music=cfg.get("music")), lambda: video.music_track(job, cfg, caps), ["video/music.json"]) if sb.get("music_plan") else None      # the song, made on this machine while the 3090 renders
         try:
             if stop_after != "voice": job.run_stage("clips", cin, lambda: video.clips(job, cfg, caps), [f"video/clip{i}.mp4" for i in ids])
         finally:
             if fv: fv.result()
-            if fm: fm.result()
     if stop_after in ("voice", "clips"): return
-    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": video.sb_music(job, sb)} if video.sb_music(job, sb) else {}),
+    job.run_stage("video", dict(v=VIDEO_V["video"], clips=job.state["stages"]["clips"]["fp"], voice=job.state["stages"]["voice"]["fp"] if narrated else None, video=caps["video"], padding=caps["padding"], **({"music": sb["music"]} if sb.get("music") else {}),
                                 **({"chain": video.chain_setting(cfg), "take_quality": True} if video.take_quality(cfg) else {})),
                   lambda: video.assemble(job, cfg, caps), ["video/video.mp4", "video.json"])

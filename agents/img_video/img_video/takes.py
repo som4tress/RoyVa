@@ -61,7 +61,13 @@ def budget(caps, genders):
     return video.narration_budget(caps, genders, tempo_only=True)
 
 
-_cut = guard.cut_clause
+def _cut(text, n):
+    """A line over the budget is cut at the last clause end (; , . :) that keeps most of it, else at the last word."""
+    t = " ".join(str(text).split())
+    if len(t) <= n: return t
+    head = t[:n]; k = max(head.rfind(c) for c in ";,.:")
+    if k >= int(n * 0.3): return head[:k].rstrip(" ,;:")
+    return (head.rsplit(" ", 1)[0] or head).rstrip(" ,;:")
 
 
 def normalize(raw, seconds, caps, has_refs, fallback=None):
@@ -113,11 +119,7 @@ def wan_cfg(cfg, caps, aspect="16:9"):
     for k in ("lora_hi", "lora_lo"):
         if t.get(k): c["wan"][k] = t[k]
     if t.get("hi_lora_strength"): c["wan"]["lora_hi_strength"] = float(t["hi_lora_strength"])
-    if t.get("max_batch_clips"): c["wan"]["max_batch_clips"] = int(t["max_batch_clips"])
-    sizes = t.get("wan_sizes") or {}
-    if aspect in sizes: size = tuple(int(x) for x in sizes[aspect])                                   # the clip size for this aspect ratio
-    elif t.get("wan_width") and t.get("wan_height"): size = (int(t["wan_width"]), int(t["wan_height"]))         # the old single (landscape) size
-    else: size = tuple(caps["video"]["sizes"][aspect]["wan"])
+    size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
     return c, size
 
 

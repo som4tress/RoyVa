@@ -282,7 +282,7 @@ class T(unittest.TestCase):
 
 
 class RunnerEngine(unittest.TestCase):
-    """Videos made from Telegram use the director (with take quality) by default; the `take` path only behind ROYVA_IMGVIDEO_ENGINE / the flag file; pictures are unchanged."""
+    """Videos made from Telegram use the seamless `take` path by default; pictures and the old director path (engine=director) are unchanged."""
     def runner(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("img_runner_under_test", Path(__file__).with_name("runner.py")); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
@@ -319,7 +319,7 @@ class RunnerEngine(unittest.TestCase):
 
     def test_a_video_request_with_photos_goes_to_the_director_unless_the_engine_is_set(self):
         spec = {"job": "j", "kind": "video", "query": "q", "references": ["/p/a.jpg"]}; r = self.runner()
-        self.assertEqual(r.agent_cmd(spec)[3], "run"); self.assertIn("--reference", r.agent_cmd(spec)); self.assertEqual(r.agent_cmd({**spec, "references": []})[3], "run")          # 2026-11-25: every video goes to the director by default
+        self.assertEqual(r.agent_cmd(spec)[3], "run"); self.assertIn("--reference", r.agent_cmd(spec)); self.assertEqual(r.agent_cmd({**spec, "references": []})[3], "take")
         os.environ["ROYVA_IMGVIDEO_ENGINE"] = "take"; self.assertEqual(r.agent_cmd(spec)[3], "take"); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
 
     def test_take_reports_its_video_as_a_path_and_the_wrapper_turns_it_into_the_usual_result(self):

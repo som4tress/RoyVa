@@ -23,13 +23,13 @@ GRACE_S = 20                      # after a cancel the agent gets this long to t
 
 
 def engine(photos=False):
-    """Which agent path makes videos: "director" (default since 2026-11-25: the director with take quality, owner-validated) or "take" (the older seamless path, kept only behind the flag). ROYVA_IMGVIDEO_ENGINE, else the flag file
-    runtime/gateway/img_video_engine, read on every call (no restart)."""
+    """Which agent path makes videos: "take" (the seamless one) or "director" (the old slideshow-style one). ROYVA_IMGVIDEO_ENGINE, else the flag file runtime/gateway/img_video_engine, read on every call (no restart).
+    Nothing set: "take", except a request that carries the user's photos goes to the director (its photo handling keeps faces and identity; interim until the planners are unified)."""
     e = os.environ.get("ROYVA_IMGVIDEO_ENGINE")
     if not e:
         try: e = Path(os.environ.get("ROYVA_IMGVIDEO_ENGINE_FLAG", ROOT / "runtime" / "gateway" / "img_video_engine")).read_text().strip()
         except OSError: e = ""
-    return e if e in ("take", "director") else "director"
+    return e if e in ("take", "director") else ("director" if photos else "take")
 
 
 def agent_cmd(spec):
@@ -42,7 +42,7 @@ def agent_cmd(spec):
         return json.loads(os.environ["ROYVA_IMGVIDEO_CMD"]) + [spec["query"]] + (["--video"] if spec["kind"] == "video" else []) + extra
     if spec["kind"] == "video" and engine(bool(spec.get("references"))) == "take":            # the seamless path: one picture per take, clips chained with SVI, voice and music (the agent reads a length written in the query itself)
         return ["/usr/bin/python3", "-m", "img_video", "take", spec["query"], "--aspect", spec.get("aspect") or "16:9", "--json"] + extra
-    return (["/usr/bin/python3", "-m", "img_video", "run", spec["query"], "--aspect", spec.get("aspect") or ("16:9" if spec["kind"] == "video" else "1:1"), "--json"] + (["--count", str(spec["count"])] if spec.get("count") else [])
+    return (["/usr/bin/python3", "-m", "img_video", "run", spec["query"], "--aspect", spec.get("aspect", "1:1"), "--json"] + (["--count", str(spec["count"])] if spec.get("count") else [])
             + (["--video"] if spec["kind"] == "video" else []) + extra)
 
 

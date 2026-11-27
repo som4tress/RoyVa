@@ -85,19 +85,3 @@ class StreamingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class FailFast(unittest.TestCase):
-    def test_an_unreachable_3090_fails_the_job_before_any_planning(self):
-        d = tempfile.mkdtemp(); job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); planned = []
-        with mock.patch.object(comfy, "preflight", side_effect=comfy.ComfyError("ComfyUI is not reachable")), mock.patch.object(pipeline, "plan", lambda *a: planned.append(1)):
-            with self.assertRaises(comfy.ComfyError): pipeline.run(job, CFG, CAPS, with_video=True)
-        self.assertEqual(planned, []); self.assertEqual(job.state["status"], "failed")
-
-    def test_a_failed_picture_stage_stops_the_director_at_its_next_shot(self):
-        timeline = []; d = tempfile.mkdtemp(); job = make_job(d)
-        def boom(*a, **k): raise comfy.ComfyError("timed out")
-        with mock.patch.object(director, "direct", fake_director(timeline, shots=6, pause=0.2)), mock.patch.object(comfy, "preflight", boom), mock.patch.object(guard, "LOCK", Path(d) / "gpu.lock"):
-            t0 = time.time()
-            with self.assertRaises(comfy.ComfyError): pipeline._direct_and_images_streaming(job, CFG, CAPS, job.state["request"], {"llm": "x"}, {"dir": "inputs"})
-        self.assertLess(len([x for x in timeline if x[0] == "shot"]), 6); self.assertLess(time.time() - t0, 6 * 0.2)
