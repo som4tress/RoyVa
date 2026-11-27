@@ -15,7 +15,9 @@ PORTRAIT_CLAUSE = "Only the subjects come from the references; their pose and th
 
 
 def cfg_with(**pipeline_over):
-    c = copy.deepcopy(CFG); c["pipeline"] = {**(c.get("pipeline") or {}), "subject_portraits": True, "portrait_layout": "separate", **pipeline_over}; return c
+    c = copy.deepcopy(CFG); c["pipeline"] = {**(c.get("pipeline") or {}), "subject_portraits": True, "portrait_layout": "separate", **pipeline_over}
+    if c["pipeline"].get("portrait_layout") == "sheet": c["director"]["take_quality"] = False          # cast sheets are the old director's; with take quality every character gets its own portrait
+    return c
 
 
 def direct(characters, shot_chars, cfg=None, photos=None, llm_fn=None, count=None):
@@ -161,6 +163,12 @@ class PictureStage(unittest.TestCase):
 
 
 class CastSheet(unittest.TestCase):
+    def test_with_take_quality_each_character_has_its_own_portrait_so_a_one_character_shot_carries_only_that_one(self):
+        c = copy.deepcopy(CFG); c["pipeline"] = {**(c.get("pipeline") or {}), "subject_portraits": True, "portrait_layout": "sheet"}         # the sheet setting is ignored with take quality
+        dr, it, msgs = direct(TWO, [["harry"], ["harry", "ginny"], ["ginny"]], c, llm_fn=neutral_scenes(make_fake(TWO, [["harry"], ["harry", "ginny"], ["ginny"]])))
+        spec = msgs[0][1]; self.assertEqual([x.get("sheet") for x in spec], [None, None]); self.assertEqual(len(spec), 2)
+        self.assertEqual([len(x["refs"]) for x in it["items"]], [1, 2, 1])
+
     def sheet(self, chars, shots, **over):
         return direct(chars, shots, cfg_with(portrait_layout="sheet", **over), llm_fn=neutral_scenes(make_fake(chars, shots)))
 
