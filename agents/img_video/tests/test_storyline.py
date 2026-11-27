@@ -42,3 +42,9 @@ class Storyline(unittest.TestCase):
         dr, it, seen = run(story=None); self.assertNotIn("storyline", dr); self.assertFalse(any("STORYLINE." in u for s, u in seen if "ONE shot" in s))
         old = copy.deepcopy(CFG); old["director"]["take_quality"] = False
         dr, it, seen = run(cfg=old); self.assertNotIn("storyline", dr); self.assertFalse(any("storyline and continuity" in s for s, u in seen))
+
+
+class EmptyShot(unittest.TestCase):
+    def test_a_shot_the_storyline_leaves_empty_keeps_the_lead(self):
+        st = copy.deepcopy(STORY); st["shots"][0]["characters"] = []
+        dr, it, seen = run(story=st); self.assertTrue(it["items"][0]["characters"])                                 # never a picture without the people

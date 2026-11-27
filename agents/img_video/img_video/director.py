@@ -885,7 +885,8 @@ STORYLINE_ASK = ("Write the STORYLINE of the whole piece before any shot is writ
                  "\"shots\": [exactly {n} entries in order, {{\"place\": a place id, \"what\": what happens in this shot, one sentence, \"state\": how things stand in this shot: who is in frame and where each one is, "
                  "which way they face and in what condition, and where the fixed things are, \"characters\": [the ids of the characters in frame], \"change\": what changes from the shot before (at most two of: a neighbouring place, the camera, the next step of the action), "
                  "\"camera\": the shot size and angle}}]}}.\n"
-                 "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; a character is in frame only when the shot needs them; "
+                 "Rules: follow the shot list's order and ideas; every event happens exactly once, in its own shot, never earlier or later; every shot shows the lead (and the people from the attached photos), "
+                 "the other characters only when the shot needs them; a shot without any character only when the request itself asks for scenery; "
                  "carry everything that does not change over to the next shot unchanged (positions, clothes, props, light, time); keep the direction of travel and the place layouts fixed; "
                  "if the request fixes the camera, every shot uses that camera.\n")      # [director] take_quality, owner 2026-11-26: the director keeps the story coherent
 
@@ -981,7 +982,7 @@ def _direct(job, cfg, caps, feed):
     an["storyline"] = storyline(cfg, req, p, an, dec, n, job.log) if req.get("video") and video.take_quality(cfg) else None
     if an["storyline"]:
         for sh, x in zip(an["shot_list"][:n], an["storyline"]["shots"]):
-            if dec.get("cast"): sh["characters"] = x["characters"]                                   # in frame: who the storyline puts there
+            if dec.get("cast") and x["characters"]: sh["characters"] = x["characters"]                 # in frame: who the storyline puts there; a shot it left empty keeps the shot list's (the lead), as the old rule says
     portraits = portrait_subjects(cfg, req, an, dec, n)
     room = set_master(cfg, an, dec, len(req.get("references") or []) + len(portraits), n)
     if room: portraits.append(room); job.log("  fixed set (drawn first, the room for every picture): " + an["set"][:90])
