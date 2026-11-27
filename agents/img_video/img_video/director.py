@@ -450,7 +450,7 @@ def decide(cfg, req, p, an, res, log=None):
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
         "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits" + (REALISM_DEFAULT if req.get("video") and video.take_quality(cfg) else "") + "), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
         + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
-        + "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]}", temperature=0.4, max_tokens=3000, check=check)
+        + (RECURRING_TQ if req.get("video") and video.take_quality(cfg) else "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]") + "}", temperature=0.4, max_tokens=3000, check=check)
     o["style"] = fit_style(cfg, o["style"], style_cap, log)
     by_id = {str(c.get("id")): c for c in (o.get("cast") or []) if isinstance(c, dict)}
     def look_of(c):                                                   # one look per subject, decided once and copied into every picture
@@ -732,13 +732,18 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
         raw, info = dict(o["scene"]), {}
         o["scene"] = fit_scene(cfg, o["scene"], lim_k, scene_cap_k, (lambda m, k=k: log(f"  shot {k}: {m.strip()}")) if log else None, info)
         composed = None
+        props = fixed_objects(dec.get("recurring"), o["scene"]) if chain_on else []      # take quality: a recurring object or goal the scene shows gets its fixed words, like a character's cast line
         if ids:                                                        # a picture with people: write its final description from prioritised facts (what the user stated first, the director's own details first to go)
             place = an.get("place", ""); setting = compose.items_of(o["scene"]["setting"])
             if place and not compose.words(place) <= compose.words(o["scene"]["setting"]): setting = [place] + setting            # every picture says where it is
-            composed = compose.compose(people, o["scene"]["subject"], setting, o["scene"]["colors"], [(k2, dec["style"][k2]) for k2 in STYLE if dec["style"].get(k2)], cap_chars, clause_len, clause_ref,
+            composed = compose.compose(people + props, o["scene"]["subject"], setting, o["scene"]["colors"], [(k2, dec["style"][k2]) for k2 in STYLE if dec["style"].get(k2)], cap_chars, clause_len, clause_ref,
                                        an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room))
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
+        if not composed and props:                                     # no people: the objects' fixed words lead the description, when they fit
+            pl = " ".join(f"{x['label']}: {x['outfit']}." for x in props); txt = image_prompt(o["scene"], pl) + (" " + clause_ref if clause_ref and set_no else "")
+            if len(txt) <= scene_cap_k + (len(clause_ref) + 1 if clause_ref and set_no else 0): composed = {"prompt": txt, "dropped": []}
+            elif log: log(f"  shot {k}: the fixed object words did not fit and were left out")
         if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
                     **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {}), **({"pose": o["scene"]["subject"]} if chain_on and an.get("pace") == "action" else {})}} if order and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
@@ -761,8 +766,13 @@ def style_line(st): return HEX.sub("", ", ".join(st[k].strip().rstrip(".") for k
 
 
 PACES = ("action", "presenting", "scenic", "calm")
+RECURRING_TQ = ("\"recurring\": [one entry per object or landmark that appears in more than one shot, and always the goal or destination when the subjects travel (a finish line, a door, a summit, a desk): "
+                "{\"object\": its short name as the shots will call it, \"appearance\": its look and form in a few words, \"placement\": where it stands in the place, fixed for the whole piece "
+                "(for a goal: ahead in the direction of travel, for example strung across the path at its right end)}; empty if none]")      # [director] take_quality, owner 2026-11-26: the finish line changed form and place between shots
+
+
 DIRECTION_DECISION = ("The subjects travel, so one of the decisions is \"direction of travel\": which way they move across the frame in every shot (left to right, right to left, toward the camera or away from it) "
-                      "and where their goal or destination lies (ahead of them, for example the finish line to the right or a landmark in the distance); it stays the same in every shot.\n")      # [director] take_quality, pace action (owner 2026-11-26: runners faced away from the finish)
+                      "and where their goal or destination lies (ahead of them, for example the finish line to the right or a landmark in the distance); it stays the same in every shot, and the goal is also written into recurring with its exact form and placement.\n")      # [director] take_quality, pace action (owner 2026-11-26: runners faced away from the finish)
 PACE_FIELD = (", \"pace\" (the movement the piece needs, one of: \"action\" (the subjects move or travel: walking, running, dancing, racing, chasing, playing), \"presenting\" (someone talks to the camera "
               "in one place: news, a teacher, a host, a guide explaining), \"scenic\" (places, landscapes, buildings or products, or an explainer without people), \"calm\" (a quiet, emotional or romantic moment, a portrait))")      # [director] take_quality
 PACE_RULES = {                                                       # [director] take_quality: the motion of every shot follows the detected pace (owner 2026-11-26: Leo stood still in 3 of 7 shots and the video felt like slow motion)
@@ -838,6 +848,19 @@ def take_start(cast, ids):
     facing = [{"name": c["name"], "part": FACE_PART.get(c.get("kind", "person"), "face")} for c in subs]; parts = " and ".join(dict.fromkeys(f["part"] for f in facing))
     return (f"The video's clip starts from this picture and keeps to it: show {' and '.join(c['name'] for c in subs)} with their {parts} toward the camera (front or three-quarter view), never from behind; "
             "walking away or turning can come later in the motion. "), facing
+
+
+def fixed_objects(recurring, scene):
+    """[director] take_quality: the recurring objects (with a placement) that this scene names, as cast-like entries {label, outfit, fixed} whose words are identical in every picture that shows them."""
+    text = compose.words(" ".join(str(scene.get(f, "")) for f in ("subject", "setting")))
+    out = []
+    for r in recurring if isinstance(recurring, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("object"), str) or not r["object"].strip(): continue
+        name = {w for w in compose.words(r["object"]) if len(w) > 2}
+        if not name or not name <= text: continue
+        words = ", ".join(x.strip(" .") for x in (str(r.get("appearance") or ""), str(r.get("placement") or "")) if x.strip(" ."))
+        if words: out.append({"label": r["object"].strip()[:40], "outfit": words[:160], "fixed": True})
+    return out[:2]
 
 
 def mark_continues(shot_list, on, log=None):

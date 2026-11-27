@@ -88,3 +88,11 @@ class Direction(unittest.TestCase):
         dec, shots = self.run_direct("action"); self.assertIn(director.DIRECTION_DECISION, dec); self.assertTrue(all("direction of travel fixed in the decisions" in u for u in shots))
         for pace in ("presenting", "scenic", "calm"):
             dec, shots = self.run_direct(pace); self.assertNotIn(director.DIRECTION_DECISION, dec); self.assertFalse(any("direction of travel" in u for u in shots), pace)
+
+
+class FixedObjects(unittest.TestCase):
+    def test_a_recurring_object_the_scene_names_gets_its_fixed_words_and_others_do_not(self):
+        rec = [{"object": "finish line", "appearance": "red and white ribbon between two wooden posts", "placement": "strung across the path at its right end"}, {"object": "oak tree", "appearance": "large old oak", "placement": "left of the path"}]
+        got = director.fixed_objects(rec, {"subject": "Turtle crosses the finish line", "setting": "forest path"})
+        self.assertEqual(got, [{"label": "finish line", "outfit": "red and white ribbon between two wooden posts, strung across the path at its right end", "fixed": True}])
+        self.assertEqual(director.fixed_objects(rec, {"subject": "Rabbit runs", "setting": "dirt path"}), []); self.assertEqual(director.fixed_objects("junk", {"subject": "x"}), [])
