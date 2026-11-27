@@ -98,6 +98,23 @@ class Direction(unittest.TestCase):
 class FixedObjects(unittest.TestCase):
     def test_a_recurring_object_the_scene_names_gets_its_fixed_words_and_others_do_not(self):
         rec = [{"object": "finish line", "appearance": "red and white ribbon between two wooden posts", "placement": "strung across the path at its right end"}, {"object": "oak tree", "appearance": "large old oak", "placement": "left of the path"}]
-        got = director.fixed_objects(rec, {"subject": "Turtle crosses the finish line", "setting": "forest path"})
-        self.assertEqual(got, [{"label": "finish line", "outfit": "red and white ribbon between two wooden posts, strung across the path at its right end", "fixed": True}])
+        got = director.fixed_objects(rec, {"subject": "Turtle crosses the finish line near the oak tree", "setting": "forest path"}, goal="the finish line")
+        self.assertEqual([(g["label"], g["prop"], g["goal"]) for g in got], [("finish line", True, True), ("oak tree", True, False)])          # the goal first; objects are droppable, never musts
+        self.assertTrue(all(len(g["outfit"]) <= director.OBJECT_CHARS for g in got)); self.assertTrue(got[0]["outfit"].startswith("red and white ribbon"))
         self.assertEqual(director.fixed_objects(rec, {"subject": "Rabbit runs", "setting": "dirt path"}), []); self.assertEqual(director.fixed_objects("junk", {"subject": "x"}), [])
+
+
+class PromptIntegrity(unittest.TestCase):
+    def test_objects_go_first_the_look_stays_and_a_character_line_is_never_squeezed_to_its_name(self):
+        from img_video import compose
+        people = [{"label": "Turtle", "outfit": "small green turtle, dark green shell, orange skin", "fixed": True}, {"label": "Finish line", "outfit": "red and white ribbon between two posts", "prop": True}]
+        r = compose.compose(people, "Turtle crosses the line " + "x " * 120, ["Race track", "top-down view"], "bright greens", [("look", "2D vector animation, clean lines"), ("palette", "bright")], 320, 18, keep_look=True, min_words=3)
+        self.assertIn("2D vector animation", r["style"]); self.assertIn("red and white ribbon between two posts", r["dropped"][0] + " " + " ".join(r["dropped"]))
+        squeezed = compose.compose(people, "t", ["Race track"], "", [("look", "2D")], 60, 0, fix=lambda t, room: "Turtle: Turtle. Finish line: Ribbon.", min_words=3)
+        self.assertNotIn("Turtle: Turtle.", squeezed["prompt"])                                                            # the squeezed rewrite is refused (the word cut is the fallback)
+
+    def test_a_damaged_prompt_is_repaired_and_reported(self):
+        scene = {"subject": "Turtle walks", "setting": "path near the right edge", "colors": "greens"}; people = [{"label": "Turtle", "outfit": "small green turtle, dark shell"}]
+        p, st, fixes = director.check_prompt("Turtle: small green turtle, dark shell. Turtle walks. Setting: path, near the far right edg", "", "2D vector animation", people, scene)
+        self.assertTrue(p.endswith(".") and "edg" not in p); self.assertEqual(st, "2D vector animation"); self.assertEqual(len(fixes), 2)
+        p2, st2, fixes2 = director.check_prompt("Turtle: small green turtle, dark shell. Turtle walks.", "2D vector animation", "2D vector animation", people, scene); self.assertEqual(fixes2, [])

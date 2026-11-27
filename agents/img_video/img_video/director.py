@@ -687,6 +687,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
     about_on = narrated and bool((cfg.get("director") or {}).get("narration_subject", True)) and (an.get("kind") == "explainer" or (bool(p.get("needs_web")) and not (is_video and video.take_quality(cfg) and an.get("kind") == "story")))       # a fact-based narrated piece (an explainer, or anything built from researched material, whatever kind the writer calls it): each line must name its subject; a story's narration serves its plot
     fmt = shot_format(is_video, narrated, speakers, emotions, views_on, about_on, natural=chain_on)
+    repaired = []
     names = {c["id"]: c["name"] for c in cast}; by_id = {c["id"]: c for c in cast}; story = an.get("kind") == "story"; voice = an.get("narration_voice", "a neutral narrator")
     ctx = (f"Request: {req['query']}\nTone: {p['tone']}\nContent rules: {sat}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\n"
            f"Decisions already made: {json.dumps(dec['decisions'], ensure_ascii=False)}\nStyle bible: {json.dumps(dec['style'], ensure_ascii=False)}\nRecurring elements: {json.dumps(dec.get('recurring', []), ensure_ascii=False)}\n"
@@ -734,14 +735,18 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
         raw, info = dict(o["scene"]), {}
         o["scene"] = fit_scene(cfg, o["scene"], lim_k, scene_cap_k, (lambda m, k=k: log(f"  shot {k}: {m.strip()}")) if log else None, info)
         composed = None
-        props = fixed_objects(dec.get("recurring"), o["scene"]) if chain_on else []      # take quality: a recurring object or goal the scene shows gets its fixed words, like a character's cast line
+        props = fixed_objects(dec.get("recurring"), o["scene"], an.get("goal", "")) if chain_on else []      # take quality: a recurring object or goal the scene shows gets its fixed words, like a character's cast line
         if ids:                                                        # a picture with people: write its final description from prioritised facts (what the user stated first, the director's own details first to go)
             place = an.get("place", ""); setting = compose.items_of(o["scene"]["setting"])
             if place and not compose.words(place) <= compose.words(o["scene"]["setting"]): setting = [place] + setting            # every picture says where it is
             composed = compose.compose(people + props, o["scene"]["subject"], setting, o["scene"]["colors"], [(k2, dec["style"][k2]) for k2 in STYLE if dec["style"].get(k2)], cap_chars, clause_len, clause_ref,
-                                       an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room))
+                                       an.get("stated", []), fix=lambda text, room: _compress(cfg, text, room), keep_look=chain_on, min_words=3 if chain_on else 0)
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
+        if composed and chain_on:                                      # take quality: never send a damaged prompt (cut mid-word, no style, a squeezed character line)
+            composed["prompt"], composed["style"], fixes = check_prompt(composed["prompt"], composed.get("style", ""), dec["style"].get("look", ""), people, o["scene"])
+            if fixes: repaired.append(k); composed["repaired"] = fixes
+            if fixes and log: log(f"  shot {k}: prompt repaired: " + "; ".join(fixes))
         if not composed and props:                                     # no people: the objects' fixed words lead the description, when they fit
             pl = " ".join(f"{x['label']}: {x['outfit']}." for x in props); txt = image_prompt(o["scene"], pl) + (" " + clause_ref if clause_ref and set_no else "")
             if len(txt) <= scene_cap_k + (len(clause_ref) + 1 if clause_ref and set_no else 0): composed = {"prompt": txt, "dropped": []}
@@ -754,7 +759,24 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             out[-1]["continues"] = True
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
         if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {}), **({"expect": out[-1]["expect"]} if out[-1].get("expect") else {}), **({"continues": True} if out[-1].get("continues") else {})}))          # the picture can be drawn now
+    if chain_on and log: log(f"  prompts repaired: {len(repaired)} of {len(out)}" + (f" (shots {', '.join(map(str, repaired))})" if repaired else ""))
     return out
+
+
+def check_prompt(prompt, style, look, people, scene):
+    """[director] take_quality: the integrity of a composed picture prompt before it is sent. Repairs what it can and says what it did:
+    a prompt cut mid-word goes back to its last whole phrase; a missing style gets the look's core back; a character line squeezed to its name alone is reported (the composer refuses such rewrites)."""
+    fixes, src = [], compose.words(" ".join([str(v) for v in scene.values()] + [p.get("outfit", "") for p in people] + [p.get("label", "") for p in people] + [style or "", look or ""]))
+    last = (re.findall(r"[A-Za-z']+", prompt.rstrip(" .,;:")) or [""])[-1].lower()
+    if last and last not in src and not prompt.rstrip().endswith((".", ")", "!", "?")):
+        k = max(prompt.rfind(c) for c in ".;,"); prompt = (prompt[:k] if k > len(prompt) * 0.6 else prompt.rsplit(" ", 1)[0]).rstrip(" ,;:") + "."; fixes.append("cut mid-word, back to the last whole phrase")
+    core = compose.items_of(look)[0] if compose.items_of(look) else ""
+    if core and not (compose.words(core) <= compose.words(f"{prompt} {style}")): style = f"{core}, {style}".strip(" ,") if style else core; fixes.append("style was missing, the look put back")
+    for p in people:
+        if p.get("prop"): continue
+        own = compose.words(p.get("outfit", "")); kept = own & compose.words(prompt)
+        if own and len(kept) < min(3, len(own)): fixes.append(f"{p.get('label', '?')}: description squeezed to {len(kept)} of its words")
+    return prompt, style, fixes
 
 
 def image_prompt(scene, cast_line=""):
@@ -855,7 +877,10 @@ def take_start(cast, ids):
             "walking away or turning can come later in the motion. "), facing
 
 
-def fixed_objects(recurring, scene):
+OBJECT_CHARS = 60      # an object's fixed words are short and are the first thing dropped when a picture's words do not fit (they must never push out the style or a character)
+
+
+def fixed_objects(recurring, scene, goal=""):
     """[director] take_quality: the recurring objects (with a placement) that this scene names, as cast-like entries {label, outfit, fixed} whose words are identical in every picture that shows them."""
     text = compose.words(" ".join(str(scene.get(f, "")) for f in ("subject", "setting")))
     out = []
@@ -864,7 +889,8 @@ def fixed_objects(recurring, scene):
         name = {w for w in compose.words(r["object"]) if len(w) > 2}
         if not name or not name <= text: continue
         words = ", ".join(x.strip(" .") for x in (str(r.get("appearance") or ""), str(r.get("placement") or "")) if x.strip(" ."))
-        if words: out.append({"label": r["object"].strip()[:40], "outfit": words[:160], "fixed": True})
+        if words: out.append({"label": r["object"].strip()[:40], "outfit": _cut(words, OBJECT_CHARS), "prop": True, "goal": bool(goal and compose.words(goal) & name)})
+    out.sort(key=lambda x: not x["goal"])
     return out[:2]
 
 
