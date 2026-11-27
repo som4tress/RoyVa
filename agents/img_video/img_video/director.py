@@ -468,7 +468,7 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, tq=False, prev_about=None):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, tq=False, prev_about=None, min_chars=0):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
@@ -479,6 +479,8 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
         if narration and not _s(o, "narration"): return f"narration needed, at most {budget} characters"
+        if narration and min_chars and len(o["narration"]) < min_chars and "short" not in asked:                   # take quality: a line fills its shot (asked once), so the video keeps the requested length
+            asked.add("short"); return f"the line is too short for its shot: write {min_chars}-{budget} characters, one fuller sentence (it is {len(o['narration'])})"
         if narration and len(o["narration"]) > int(budget * SLACK) and not (tq and "long" in asked):           # take quality: asked once, then the line is cut at a clause (shots()) instead of failing the job
             asked.add("long"); return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
@@ -712,8 +714,8 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + (NARRATION_CLEAR if narrated and chain_on else "") + (PACE_RULES.get(an.get("pace") or "", "") if chain_on else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, tq=chain_on, prev_about=(out[-1].get("about") if out else None)))
+                + (NARRATION_CLEAR + f"The line fills its shot of about {video.clip_seconds(caps):.0f} seconds: {int(budget * FILL)}-{budget} characters. " if narrated and chain_on else "") + (PACE_RULES.get(an.get("pace") or "", "") if chain_on else "")
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, tq=chain_on, prev_about=(out[-1].get("about") if out else None), min_chars=(int(budget * FILL) if chain_on and narrated else 0)))
             if chain_on and narrated and isinstance(o.get("narration"), str) and len(o["narration"]) > int(budget * SLACK):
                 if log: log(f"  shot {k}: line of {len(o['narration'])} characters cut at a clause to {int(budget * SLACK)}")
                 o["narration"] = cut_clause(o["narration"], int(budget * SLACK))                     # never fail the job over one long line
@@ -780,6 +782,9 @@ def strip_pose(subjects, query=""):
             new.append(dict(x, look=", ".join(items)))
         out.append(new)
     return out
+
+
+FILL = 0.75      # take quality: a line is at least this share of its budget, so spoken (at 0.92-1.15x) it fills its clip and the video keeps the requested length
 
 
 NARRATION_CLEAR = ("This shot's line is heard right after the lines above: write ONE complete sentence that makes sense on its own when heard, not a fragment or a headline; "

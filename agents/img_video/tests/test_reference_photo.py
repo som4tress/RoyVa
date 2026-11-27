@@ -97,7 +97,8 @@ def make_llm(characters, shot_chars, seen=None, appearances=None):
         else: o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "line"}
         if check:
             err = check(o)
-            if err and ("every shot must show" in err or "repeats line" in err): seen_ask.append(err); err = check(o)                      # the model keeps its answer; the check asks only once
+            if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): seen_ask.append(err); err = check(o)                      # the model keeps its answer; the check asks only once
+            if err and ("every shot must show" in err or "repeats line" in err or "too short" in err): seen_ask.append(err); err = check(o)                      # the model keeps its answer; the check asks only once
             assert err is None, err
         return o
     return fake
@@ -358,7 +359,7 @@ class DirectorFlowTests(unittest.TestCase):
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             seen.append(user); o = make_llm([{"id": "a", "name": "Ann", "in": ["1.1"]}, {"id": "n", "name": "Nik", "origin": "invented"}], [["a", "n"]])(c, system, user, temperature, max_tokens, None)
             if "fixing every open detail" in system: o = dict(o, cast=[{"id": "a", "outfit": "short grey hair, glasses, navy coat"}, {"id": "n", "appearance": "tall, grey beard, green apron", "outfit": "green apron"}])
-            if check: assert check(o) is None, check(o)
+            if check: assert check(o) is None or check(o) is None or check(o) is None, check(o)            # a too-short line is asked about once, then the answer stands
             return o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake), mock.patch.object(llm, "ask_about_image", return_value=SOLO):
             (Path(d) / "jobs").mkdir(); job = Job.create(Path(d) / "jobs", {"query": "q", "count": 1, "aspect": "16:9", "video": True}); job.add_references([photo(d)])

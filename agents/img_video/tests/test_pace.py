@@ -60,3 +60,15 @@ class Tempo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LineFill(unittest.TestCase):
+    def test_a_too_short_line_is_asked_once_to_fill_its_shot_then_accepted(self):
+        sc = {"subject": "s", "setting": "t", "colors": "c"}; o = {"scene": sc, "caption": "c", "motion": "m", "narration": "Too short."}
+        chk = director._shot_check(80, None, True, True, tq=True, min_chars=60)
+        self.assertIn("too short", chk(o)); self.assertIsNone(chk(o))
+        self.assertIsNone(director._shot_check(80, None, True, True, tq=True, min_chars=0)(dict(o)))          # without a minimum nothing is asked
+
+    def test_the_minimum_fills_the_clip_at_the_voice_speeds_we_allow(self):
+        rate = 18.2; budget = video.narration_budget(CAPS, stitched=True); low = int(budget * director.FILL) / rate
+        self.assertGreaterEqual(low / video.MIN_TEMPO + video.STITCH_GAP, video.clip_seconds(CAPS) - CAPS["padding"]["crossfade_seconds"] - 0.6)    # the shortest allowed line, slowed to 0.92x, nearly fills its clip

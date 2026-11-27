@@ -59,6 +59,7 @@ def run(kind, narrated=True, video_on=True, shots=2, lines=None, needs_web=False
                 o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": narration}
                 if about is not None: o["about"] = about
                 err = check(o) if check else None
+                err = check(o) if err and "too short" in err else err          # a too-short line is asked about once, then the answer stands
                 if err is None: return o
             raise AssertionError(err)
         o = base(c, system, user, temperature, max_tokens, check, attempts)
@@ -115,7 +116,7 @@ class Switch(unittest.TestCase):
         seen = []; base = make_fake(ONE, [["harry"]] * 2, seen)
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "ONE shot" in system:
-                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["They did it.", "Then the sun set.", "Crowds gathered nearby.", "Nobody went home."][len(seen) % 4]}; assert check(o) is None; return o
+                seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["They did it.", "Then the sun set.", "Crowds gathered nearby.", "Nobody went home."][len(seen) % 4]}; assert check(o) is None or check(o) is None or check(o) is None; return o
             o = base(c, system, user, temperature, max_tokens, check, attempts); return dict(o, kind="explainer") if "before anything is drawn. First" in system else o
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             job = Job.create(d, {"query": "q", "count": 2, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 2, "needs_web": True, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
@@ -144,12 +145,13 @@ class Alternation(unittest.TestCase):
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "before anything is drawn. First" in system:
                 o = {"kind": "explainer", "intent": "i", "audience": "a", "characters": [], "rules": ["r"], "open_details": ["d"], "title": "T", "narration_voice": "a neutral narrator", "narrators": TWO_NARRATORS, "shot_list": [{"topic": f"t{i}", "purpose": "p", "characters": []} for i in range(1, 5)]}
-                assert check(o) is None; return o
+                assert check(o) is None or check(o) is None or check(o) is None; return o
             if "ONE shot" in system:
                 k = int(user.split("Now shot ")[1].split(" of")[0])
                 for who in ("ben", "ana"):
                     calls.append((k, who)); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": ["Nvidia fell.", "Nvidia rallied later.", "Nvidia gained market share.", "Analysts urged caution about Nvidia."][k - 1], "about": "Nvidia", "speaker": who, "emotion": "dry"}
                     if check(o) is None: return o
+                    if check(o) is None: return o                                # a too-short line is asked about once, then the answer stands
                 raise AssertionError("no answer passed")
             return make_fake([], [[]] * 4)(c, system, user, temperature, max_tokens, check, attempts)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):

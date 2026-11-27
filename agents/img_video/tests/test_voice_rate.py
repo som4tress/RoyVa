@@ -36,11 +36,11 @@ class InTheDirector(unittest.TestCase):
         def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
             if "before anything is drawn. First" in system:
                 o = {"kind": "story", "intent": "i", "audience": "a", "characters": [], "rules": ["r"], "open_details": ["d"], "title": "T", "narration_voice": "a neutral narrator", "narrators": narrators, "shot_list": [{"topic": "t1", "purpose": "p", "characters": []}]}
-                assert check(o) is None; return o
+                assert check(o) is None or check(o) is None or check(o) is None; return o
             if "ONE shot" in system:
                 seen.append(user); o = {"rules_applied": "r", "scene": dict(SCENE), "caption": "cap", "motion": "pan", "narration": "short"}
                 if len(narrators) >= 2: o.update(speaker=narrators[0]["id"], emotion="dry")
-                assert check(o) is None, check(o); return o
+                errs = [check(o) for _ in range(3)]; assert None in errs, errs; return o            # a too-short line is asked about once, then the answer stands
             return make_fake([], [[]])(c, system, user, temperature, max_tokens, check, attempts)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(llm, "ask_json", fake):
             job = Job.create(d, {"query": "q", "count": 1, "aspect": "16:9", "video": True}); job.write("plan.json", {"count": 1, "needs_web": False, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])

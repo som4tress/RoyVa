@@ -103,6 +103,7 @@ def fit_size(path, max_bytes, audio_bps=160_000):
     tmp.replace(path); return True
 
 
+MIN_TEMPO = 0.92      # a line may be spoken this much slower to fill its clip (barely audible); shorter lines leave a pause after them rather than a shorter video
 STITCH_GAP = 0.15     # seconds of silence between two lines when the clips are stitched to the narration (take quality)
 
 
@@ -318,8 +319,8 @@ def _assemble_takes(job, cfg, caps, sb, d):
         i = g[0]
         if len(g) != 1 or i not in said: continue
         clip = _dur(d / f"clip{i}.mp4"); after = xf if gi < len(groups) - 1 else 0.0; lead = pad["lead_seconds"] if i == first_line else 0.0
-        tempo[i] = min(v["max_tempo"], max(1.0, said[i] / max(0.5, clip - lead - STITCH_GAP - after)))
-        trim[i] = min(clip, lead + said[i] / tempo[i] + STITCH_GAP + after)
+        tempo[i] = min(v["max_tempo"], max(MIN_TEMPO, said[i] / max(0.5, clip - lead - STITCH_GAP - after)))       # the line is fitted to its full clip: slightly slower (>= MIN_TEMPO) or faster (<= max_tempo)
+        if said[i] / tempo[i] + lead + STITCH_GAP + after < clip - 0.05 and (cfg.get("takes") or {}).get("trim_to_lines", False): trim[i] = lead + said[i] / tempo[i] + STITCH_GAP + after       # (off) cut the shot to its line
     def one_take(g):                                                         # join a take's clips (if several), then smooth it to the output rate and size; the takes run in parallel (each ffmpeg is one take)
         clips = [d / f"clip{i}.mp4" for i in g]; src = clips[0]; o = d / f"take{g[0]}.mp4"
         if len(g) > 1 and skip:
@@ -341,7 +342,7 @@ def _assemble_takes(job, cfg, caps, sb, d):
     ids = [s["i"] for s in sb["shots"] if narrated and s.get("narration") and (d / f"say{s['i']}.wav").is_file()]
     if ids:
         adur = [(_dur(d / f"say{i}.wav") if i in ids else 0.0) for i in range(1, len(durs) + 1)]; use = [i - 1 for i in ids]
-        if trim:                                                             # stitched: each line starts with its shot (the first after the lead-in), right after the previous line, sped up as planned
+        if tempo:                                                            # stitched: each line starts with its shot (the first after the lead-in), right after the previous line, sped up as planned
             tempos = [tempo.get(k + 1) or min(v["max_tempo"], max(1.0, adur[k] / max(0.5, durs[k] - STITCH_GAP))) for k in use]; starts, t, prev_end = [0.0] * len(durs), 0.0, None
             for k in range(len(durs)):
                 if k in use:
