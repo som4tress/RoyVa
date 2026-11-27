@@ -2,6 +2,7 @@
 Nothing here is specific to a topic: the pictures, captions and the model decide the content; capabilities.json and config.toml decide the numbers."""
 import math
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -119,6 +120,12 @@ def narration_budget(caps, genders=None, tempo_only=False, stitched=False):
     return int((clip_seconds(caps) * room - p["lead_seconds"] - p["tail_seconds"]) * rate)
 
 
+def clip_text(cfg, s):
+    """What Wan is told for one clip: the shot's motion and, with take quality, the same look line its picture used (each character's clothes and details), so that moving hands, faces and clothes keep them (measured 2026-11-26: gloves in 13/13 pictures, lost mid-clip in 7/13 clips)."""
+    look = re.sub(r"\s*\([^)]*reference image[^)]*\)", "", (s.get("cast_line") or "")).strip()           # "(left in reference image 1)" means nothing to the clip model
+    return f"{s['motion'].rstrip()} {look}" if look and take_quality(cfg) else s["motion"]
+
+
 def storyboard(job, cfg, caps, defer_music=False):
     """No model call: the director already wrote motion and narration for every shot (with the narration length budget). This only attaches the pictures and the sizes.
     defer_music: the song is not made here but planned ("music_plan") and made by music_track() in parallel with the clips (take quality)."""
@@ -132,7 +139,7 @@ def storyboard(job, cfg, caps, defer_music=False):
         return {"speaker": s.get("speaker"), "voice_ref": refs[gender.get(s.get("speaker"), nars[0]["gender"])], "exaggeration": ex, "cfg_weight": cf}
     base = {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], stitched=take_quality(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
             **({"narrators": nars} if nars else {}),
-            "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]}
+            "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": clip_text(cfg, s), "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]}
     track = None
     if dr.get("music"):                                                 # background music: a song generated for this video ([music] generate, the local ACE-Step service), else a library track by mood; mixed under the voices at the end
         n = len(dr.get("shots") or []); secs = n * clip_seconds(caps) * (caps["video"]["max_slow"] if narrated else 1.0)              # the longest the video can be (a narrated clip may be slowed); a shorter video cuts the song
