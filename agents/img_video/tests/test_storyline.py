@@ -10,8 +10,8 @@ from img_video.jobs import Job
 from test_director_cast import CAPS, CFG, TWO, make_fake
 
 STORY = {"places": [{"id": "track", "name": "race track", "layout": "dirt track left to right, oak halfway on the far side, finish posts at the right end"}],
-         "shots": [{"place": "track", "what": "Harry dashes ahead.", "state": "Harry near the oak facing right; Ginny at the start.", "characters": ["harry", "ginny"], "change": "", "camera": "wide side view"},
-                   {"place": "track", "what": "Harry sleeps under the oak.", "state": "Harry asleep under the oak, alone in frame.", "characters": ["harry"], "change": "the action", "camera": "wide side view"}]}
+         "shots": [{"place": "track", "what": "Harry dashes ahead.", "state": "Harry near the oak facing right; Ginny at the start.", "characters": ["harry", "ginny"], "change": "", "camera": "side view", "size": "wide", "background": "the oak halfway, the finish far right"},
+                   {"place": "track", "what": "Harry sleeps under the oak.", "state": "Harry asleep under the oak, alone in frame.", "characters": ["harry"], "change": "the action", "camera": "side view", "size": "medium", "background": "the oak trunk, the finish far right"}]}
 
 
 def run(story=STORY, cfg=CFG):
@@ -36,7 +36,7 @@ class Storyline(unittest.TestCase):
 
     def test_every_picture_is_checked_against_its_storyline_state(self):
         dr, it, seen = run()
-        self.assertTrue(all(x.get("expect", {}).get("all") for x in it["items"])); self.assertEqual(it["items"][1]["expect"]["pose"], "Harry asleep under the oak, alone in frame.")
+        self.assertTrue(all(x.get("expect", {}).get("all") for x in it["items"])); self.assertTrue(it["items"][1]["expect"]["pose"].startswith("Harry asleep under the oak, alone in frame."))
 
     def test_without_a_storyline_or_with_the_old_director_the_shots_are_written_as_before(self):
         dr, it, seen = run(story=None); self.assertNotIn("storyline", dr); self.assertFalse(any("STORYLINE." in u for s, u in seen if "ONE shot" in s))
@@ -48,3 +48,22 @@ class EmptyShot(unittest.TestCase):
     def test_a_shot_the_storyline_leaves_empty_keeps_the_lead(self):
         st = copy.deepcopy(STORY); st["shots"][0]["characters"] = []
         dr, it, seen = run(story=st); self.assertTrue(it["items"][0]["characters"])                                 # never a picture without the people
+
+
+class Resilience(unittest.TestCase):
+    def test_a_two_step_jump_in_shot_size_is_sent_back_once(self):
+        st = copy.deepcopy(STORY); st["shots"][1]["size"] = "close"; asked = []
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            if "storyline and continuity" in system: err = check(st); asked.append(err); err = check(st) if err else err; assert err is None; return copy.deepcopy(st)
+            raise llm.LLMError("only the storyline is under test")
+        an = {"kind": "story", "pace": "action", "goal": "", "intent": "i", "rules": [], "shot_list": [{"topic": "a", "purpose": "p"}, {"topic": "b", "purpose": "p"}]}
+        dec = {"decisions": [], "style": {"look": "2D"}, "recurring": [], "cast": [{"id": "harry", "name": "Harry", "appearance": "x"}]}
+        with mock.patch.object(llm, "ask_json", fake): out = director.storyline(CFG, {"query": "q"}, {}, an, dec, 2)
+        self.assertIn("jump two shot sizes", asked[0]); self.assertEqual(out["shots"][1]["size"], "close")              # asked once, then the answer stands
+
+    def test_each_place_used_twice_gets_one_empty_picture_and_its_shots_carry_it_and_are_checked_against_the_storyline(self):
+        dr, it, seen = run()
+        self.assertEqual([x["refs"][-1] for x in it["items"]], [x["number"] for x in it["portraits"] if x["id"] == "place_track"] * 2)
+        place = [x for x in it["portraits"] if x["id"] == "place_track"][0]; self.assertIn("No people and no animals", place["prompt"]); self.assertIn("oak halfway", place["prompt"])
+        e = it["items"][1]["expect"]; self.assertEqual(e["place"], "race track"); self.assertIn("Behind them: the oak trunk", e["pose"]); self.assertIn("Shot size: medium", e["pose"])
+        self.assertIn("Reference image", it["items"][0]["image_prompt"])
