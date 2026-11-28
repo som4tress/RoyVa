@@ -140,7 +140,7 @@ class TheDirectorPlansTheAssets(unittest.TestCase):
     def test_a_photographed_character_carries_their_photo_and_what_the_request_adds_a_drawn_one_carries_their_look(self):
         _, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
         hus, pal = it["assets"]["characters"]
-        self.assertEqual((hus["photo"], hus["person"], hus["add"]), (1, 1, GLOVES)); self.assertNotIn("look", hus)
+        self.assertEqual((hus["photo"], hus["person"], hus["add"]), (1, 1, GLOVES)); self.assertTrue(hus["look"])      # a cropped subject also carries the words that say what it IS
         self.assertIn("red overalls", pal["look"]); self.assertNotIn("photo", pal)
         self.assertEqual(it["assets"]["look"], "anime")                                        # the look only: the palette and the lighting would fight "keep the place of Picture 1"
 
@@ -232,18 +232,19 @@ class TheComposePrompt(unittest.TestCase):
     def test_it_names_each_slot_and_describes_none_of_them(self):
         p = filmset.compose_prompt(["the place", "Leo", "Mia"], ["Leo", "Mia"], "They shake hands", "close", "photographic realism")
         self.assertTrue(p.startswith("Picture 1 is the place. Picture 2 is Leo. Picture 3 is Mia."))
-        self.assertIn("Put Leo and Mia into the place of Picture 1 - exactly 2 people or animals, nobody else.", p)
+        self.assertIn("Put Leo and Mia into the place of Picture 1 - exactly 2 subject(s), nothing and nobody else.", p)
         self.assertIn("Keep the place of Picture 1 exactly as it is", p); self.assertIn("A close shot", p); self.assertIn("They shake hands", p); self.assertTrue(p.endswith("photographic realism"))
-        self.assertIn("exactly 1 person", filmset.compose_prompt(["the place", "Leo"], ["Leo"], "a", "wide", ""))
+        self.assertIn("exactly 1 subject(s)", filmset.compose_prompt(["the place", "Leo"], ["Leo"], "a", "wide", ""))      # never "person": the subject may be a dog or a car
 
     def test_the_prompt_the_stage_posts_says_nothing_the_pictures_already_show(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
         r = run_pictures(job)
         key = [p for p in r["edit"] if p.startswith("Picture 1 is the place.")]
         self.assertEqual(len(key), 2)
-        self.assertTrue(key[0].startswith("Picture 1 is the place. Picture 2 is Husband. Picture 3 is Pal."))
-        for word in ("race track", "grandstands", "asphalt", "chequered", "white shirt", "red overalls", GLOVES):
-            self.assertNotIn(word, key[0], word)                                                # a described slot overrode the picture connected to it
+        self.assertTrue(key[0].startswith("Picture 1 is the place. Picture 2 is Husband"))      # the subject slot also says what they are
+        for word in ("race track", "grandstands", "asphalt", "chequered"):
+            self.assertNotIn(word, key[0], word)                                                # the PLACE is only named: describing it overrode its plate
+        self.assertIn("Husband, ", key[0])                                                      # the subject's own words follow their name (the old path kept "floppy ears" this way)
         self.assertIn(ACTION, key[0])
 
     def test_the_graph_connects_the_plate_first_and_the_characters_after_it(self):

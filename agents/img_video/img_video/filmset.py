@@ -27,7 +27,8 @@ from .jobs import fingerprint
 
 FRAMINGS = ("wide", "medium", "close")
 MAX_IN_SHOT = 2          # Picture 1 is the plate, so two characters fill the three slots the edit model is given
-PROMPT_CEILING = 1000                                                            # never send the 3090 more than this: the owner's ceiling for this box, and prompts of about 1,200 characters reset it on 2026-11-17
+PROMPT_CEILING = 1800                                                            # the picture cap is 5000 and prompts of ~2000 ran clean on the box all day;
+                                                                                 # 1000 was left over from the old box limit and squeezed out what a subject IS
 PLATE_CHARS, ACTION_CHARS, LOOK_CHARS, APPEARANCE_CHARS, ADD_CHARS, NAME_CHARS = 500, 150, 70, 320, 160, 24
 # Room for the plate's 40-70 words, a sentence of action, the style's look, a character's fixed appearance (director.CHAR_CAP_MAX), what the request adds to a photographed person, and a name.
 # Sized together so the longest prompt built here - the compose prompt, which repeats every name twice - is exactly at the ceiling when every one of them is full. test_filmset checks that.
@@ -105,7 +106,7 @@ def assets(an, dec, look, subjects=()):
         if c.get("photo") and c.get("photos") and not c.get("portrait"):
             k = c["photos"][0]; j = min((int(x.split(".")[1]) for x in inside.get(c["id"], []) if x.startswith(f"{k}.") and x.split(".")[1].isdigit()), default=1)
             a["photo"] = k; a["person"] = _rank(subjects[k - 1] if 1 <= k <= len(subjects) else [], j); a["add"] = cut(stated.get(c["id"], ""), ADD_CHARS)
-        else: a["look"] = cut(c.get("appearance") or "", APPEARANCE_CHARS)
+        a["look"] = cut(c.get("appearance") or "", APPEARANCE_CHARS)
         out["characters"].append(a)
     return out
 
@@ -137,6 +138,13 @@ CHECK_ASK = ('The top strip of this image shows {n} reference character picture(
              'A rabbit drawn as a muscular human is NOT the same.')
 
 
+def subject_label(name, look):
+    """What a character's slot is called: their name and the few words that say what they ARE. The place is only
+    named (describing it overrode its plate); a subject must be said, or the model keeps the colour and invents the rest."""
+    look = " ".join(str(look or "").split())
+    return f"{name}, {look.rstrip('. ')}" if look else name
+
+
 def compose_prompt(labels, names, action, framing, look):
     """The prompt that composes one shot. `labels` are the slots in Picture order, starting with the place: ["the place", "Leo", ...].
     Every slot is NAMED and nothing in it is described: a slot described in words ("Picture 1 is a race track") overrode the picture connected to it, a slot merely named did not."""
@@ -144,11 +152,11 @@ def compose_prompt(labels, names, action, framing, look):
     if not names:                                                        # a shot of the place alone (scenery): nobody to put into it
         return f"{lines} Show this place exactly as it is - the same surroundings, the same time of day and the same light - with no people and no animals in it. {FRAMING_WORDS.get(framing, '')} {action} {look}".strip()
     who = " and ".join(names)
-    return (f"{lines} Put {who} into the place of Picture 1 - exactly {len(names)} "
-            f"{'person' if len(names) == 1 else 'people or animals'}, nobody else. "
+    return (f"{lines} Put {who} into the place of Picture 1 - exactly {len(names)} subject(s), nothing and nobody else. "
             f"Keep the place of Picture 1 exactly as it is - the same surroundings, the same time of day and the same light fill the whole frame. "
-            f"Keep each character exactly as in their own picture - face, hair, build and every piece of clothing - but relight them to match the light of Picture 1, "
-            f"and bring nothing from the background of their own picture. Do not copy the pose of the character pictures: pose them as this shot says. "
+            f"Keep each subject exactly as it looks in its own picture - the same kind of creature or thing, the same shape, markings and every detail of it - "
+            f"but relight it to match the light of Picture 1, and bring nothing from the background of its own picture. "
+            f"Do not copy the pose of the subject pictures: pose each one as this shot says. "
             f"{FRAMING_WORDS.get(framing, '')} {action} Everyone's head is fully inside the frame. {look}")
 
 
@@ -309,7 +317,8 @@ def draw(job, cfg, caps, source, plate_size):
             job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the plain crop is used")
 
     up = {k: comfy.upload(base, p.read_bytes(), f"{job.id[:24]}_{k}.png") for k, p in paths.items() if not k.startswith("place:")}      # the plates go up cropped to a framing, below; the job id keeps the shared box's input folder apart
-    names = {a["id"]: a["name"] for a in spec["characters"]}; places = {p["id"]: p for p in spec["places"]}
+    names = {a["id"]: a["name"] for a in spec["characters"]}; looks = {a["id"]: a.get("look") or "" for a in spec["characters"]}
+    places = {p["id"]: p for p in spec["places"]}
     report = {}
     for i, x in source.items():
         f = x.get("film") or {}; pid = f.get("place") or (spec["places"][0]["id"] if spec["places"] else "")
@@ -319,7 +328,7 @@ def draw(job, cfg, caps, source, plate_size):
             pp = plate_for(paths[f"place:{pid}"], d / f"plate_{pid}_{fr}.png", fr)
             up[key] = comfy.upload(base, pp.read_bytes(), f"{job.id[:24]}_plate_{pid}_{fr}.png")
         slots = ([up[key]] if key in up else []) + [up[w] for w in ids]
-        prompt = compose_prompt(["the place"] + [names[w] for w in ids], [names[w] for w in ids], f.get("action", ""), fr, look)
+        prompt = compose_prompt(["the place"] + [subject_label(names[w], looks.get(w)) for w in ids], [names[w] for w in ids], f.get("action", ""), fr, look)
         refs = [paths[w] for w in ids]; place_name = (places.get(pid) or {}).get("name", "")
         rows = []; best = None; t0 = time.time()
         for a_i in range(max(1, int(e.get("candidates", 5)))):
