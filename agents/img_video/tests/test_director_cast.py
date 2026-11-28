@@ -61,7 +61,7 @@ class CastTests(unittest.TestCase):
 
     def test_the_appearance_budget_shrinks_with_the_characters_that_share_a_shot(self):
         one = director.char_cap(CFG, {"shot_list": [{"characters": ["a"]}]}); two = director.char_cap(CFG, {"shot_list": [{"characters": ["a", "b"]}]}); three = director.char_cap(CFG, {"shot_list": [{"characters": list("abc")}]}); four = director.char_cap(CFG, {"shot_list": [{"characters": list("abcd")}]})
-        self.assertEqual(one, director.CHAR_CAP); self.assertLessEqual(two, one); self.assertLessEqual(three, two); self.assertLess(four, one); self.assertGreaterEqual(four, 40)      # with the short no-text clause two characters still get the full cap
+        self.assertEqual(one, min(director.CHAR_CAP_MAX, int(director.CHAR_CAP_AT_500 * CFG["limits"]["image_prompt_chars"] / 500))); self.assertLessEqual(two, one); self.assertLessEqual(three, two); self.assertLess(four, one); self.assertGreaterEqual(four, 40)      # with the short no-text clause two characters still get the full cap
 
     def test_cast_line_uses_the_cast_sheet_words_and_shortens_evenly_to_fit(self):
         cast = [{"id": "harry", "name": "Harry", "appearance": HARRY}, {"id": "ginny", "name": "Ginny", "appearance": GINNY}]
@@ -109,7 +109,7 @@ class CastTests(unittest.TestCase):
                 if msg is None: return o
         with mock.patch.object(llm, "ask_json", ask):
             dec = director.decide(CFG, {"query": "q"}, {"tone": "t"}, an, [], None)
-        self.assertIn("EVERY character", calls[0]); self.assertIn("at most", calls[1]); self.assertIsNone(calls[2])
+        self.assertIn("EVERY character", calls[0]); self.assertIsNone(calls[1])      # a too-long line is cut, not sent back (a re-ask used to fail the whole job)
         cc = director.char_cap(CFG, an); self.assertTrue(all(len(c["appearance"]) <= cc for c in dec["cast"]))                                          # long ones are trimmed to the budget
         self.assertEqual([c["id"] for c in dec["cast"]], ["harry", "ginny"])
 

@@ -34,7 +34,9 @@ def _as_list(o, *keys):
         if isinstance(o.get(k), dict): o[k] = [f"{a}: {b}" for a, b in o[k].items()]
 
 
-CHAR_CAP = 110       # most characters of one character's appearance line (the budget can make it shorter, see char_cap)
+CHAR_CAP_AT_500 = 110      # what one character's appearance line could hold when the whole prompt was capped at 500 characters
+CHAR_CAP_MAX = 320         # ... and what it may hold now: 110 starved a character like "round glasses, lightning scar, Gryffindor robes"
+                           # and, worse, the writer could not meet it, so the job died (owner's Leo + Harry run, 2026-11-27)
 STYLE_MIN = 30       # characters the style's look keeps when the people's text and the scene need the room (the rest of the style is dropped first)
 SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) must keep after the cast lines are added
 
@@ -291,7 +293,8 @@ def char_cap(cfg, an, style_chars=None):
     room = cap - STYLE_MIN - 2 - (len(clause) + 2 if clause else 0) - SCENE_MIN - (len(REF_CLAUSE) + 1)
     together = max([len(x.get("characters", [])) for x in an.get("shot_list", [])] + [1])
     label = max([len(c.get("name", "")) + len(REF_TAG) if c.get("origin") == "photo" else len(c.get("name", "")) for c in an.get("characters", [])] + [6])
-    return max(40, min(CHAR_CAP, room // together - (label + 4)))      # the label ("Harry: ") and the separators come out of each character's share
+    ceiling = max(CHAR_CAP_AT_500, min(CHAR_CAP_MAX, int(CHAR_CAP_AT_500 * cap / 500)))      # the share grows with the prompt budget, up to a sane ceiling
+    return max(40, min(ceiling, room // together - (label + 4)))      # the label ("Harry: ") and the separators come out of each character's share
 
 
 def _trim_words(text, limit):
@@ -432,7 +435,7 @@ def decide(cfg, req, p, an, res, log=None):
             for c in [c for c in cast if isinstance(c, dict) and str(c.get("id")) in {a["id"] for a in asked}]:                     # the others are not written by the model
                 ap = c.get("appearance") if isinstance(c, dict) else None
                 if not isinstance(ap, str) or not ap.strip(): return "every cast entry needs an appearance"
-                if len(ap) > cc * 1.3: return f"the text of {c.get('id')} is {len(ap)} characters; at most {cc}, keep only what makes them recognizable"
+                if len(ap) > cc * 1.3: c["appearance"] = compose.cut_items(ap, cc)      # asking again for a shorter line used to fail the whole job; cut it instead
                 if not no_outfit_asked and not (isinstance(c.get("outfit"), str) and c["outfit"].strip()):
                     no_outfit_asked.append(1); return f"every cast entry needs an outfit: what {c.get('id')} wears, with the colors (for an animal, vehicle or object: its colors and markings)"
         st = o.get("style")
