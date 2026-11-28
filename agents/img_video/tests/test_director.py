@@ -51,7 +51,9 @@ class DirectorTests(unittest.TestCase):
 
     def test_shot_check_enforces_narration_budget(self):
         chk = director._shot_check(50); ok = {"scene": dict(SCENE), "caption": "c", "motion": "m", "narration": "x" * 50}
-        self.assertIsNone(chk(ok)); self.assertIsNone(chk({**ok, "narration": "x" * 55})); self.assertIn("at most 50", chk({**ok, "narration": "x" * 56}))
+        self.assertIsNone(chk(ok)); self.assertIsNone(chk({**ok, "narration": "x" * 55}))
+        long = {**ok, "narration": "First part, second part, third part, fourth part, fifth part."}
+        self.assertIsNone(chk(long)); self.assertLessEqual(len(long["narration"]), 50)      # cut to the budget, never sent back (a re-ask used to fail the whole video)
         self.assertIn("scene needs", chk({**ok, "scene": {**SCENE, "colors": ""}}))
 
     def test_scene_and_style_length_caps(self):

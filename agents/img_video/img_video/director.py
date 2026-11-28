@@ -481,7 +481,8 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
         if scene_cap and len(image_prompt(sc)) > scene_cap: return f"the scene is too long: the compiled picture description is {len(image_prompt(sc))} characters, the limit is {scene_cap}; rewrite every field as one short phrase"
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
-        if narration and (not _s(o, "narration") or len(o["narration"]) > int(budget * SLACK)): return f"narration needed, at most {budget} characters (it is {len(o.get('narration') or '')})"
+        if narration and not _s(o, "narration"): return "every shot needs a narration line"
+        if narration and len(o["narration"]) > int(budget * SLACK): o["narration"] = compose.cut_items(o["narration"], budget)      # a long line is cut at a clause; asking again for a shorter one used to fail the whole video
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
         if narration and speakers and prev_speakers and len(prev_speakers) >= 2 and prev_speakers[-1] == prev_speakers[-2] == o.get("speaker") and "run" not in asked:       # the narrators trade lines: no third line in a row for one of them (asked once)
             asked.add("run"); return f"the narrators trade lines: {o['speaker']} already spoke the last two lines, so give this one to another narrator (and write it for them)"
