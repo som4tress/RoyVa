@@ -508,7 +508,35 @@ Suggested next steps for the new session:
 
 ## Part B. img_video agent (pictures and narrated video, Qwen-Image 2.1 + Wan 2.2 on the shared 3090 box)
 
-### B0. Current state (2026-11-19; sources: the dated entries in B1)
+### B0. Current state (2026-11-28) — READ THIS FIRST, everything below B0 is older
+
+**The picture path was rebuilt on 2026-11-27/28.** A request now becomes: script -> ASSETS made once -> a keyframe per shot composed from those assets -> clips (unchanged) -> narration/music/assembly (unchanged).
+
+**Assets (the whole idea).** Identity lives in a PICTURE, never in words.
+- A subject the user photographed is CROPPED out of the photo and MATTED (rembg u2net, CPU, ~1 s, `[matte] python` venv at `runtime/matte`, worker `img_video/matte_worker.py`), then stood on a plain grey canvas. Its pixels are never redrawn. Generating a "character sheet" from a photo invented a different person - measured twice.
+- A subject with no photo is DRAWN once, alone, and CHECKED (one subject, plain background, matches its words); best of `[edit] asset_candidates` kept.
+- Every place is DRAWN once, empty - the "plate".
+- Anything the REQUEST adds to a subject (gloves) is applied ONCE to its asset, by one Qwen-Image-Edit pass on the already-matted picture, so a bad edit cannot cost the face.
+
+**Keyframes.** Composed by Qwen-Image-Edit 2511 (int8, on the box since 11-27) through `TextEncodeQwenImageEditPlus`, which labels references "Picture 1/2/3" - the only open model with addressable binding. Picture 1 = the plate, Pictures 2-3 = the subjects. Drawn at ~1328x744 (native) and downscaled for the clip: fine detail survives and it costs nothing. `[edit] candidates` tries per shot; each candidate is checked by stacking the shot's assets ABOVE the frame in one image and asking the local vision model whether each subject is still the same creature, plus strangers / place / cut-off. If every candidate has an identity problem the shot is retried simplified to one subject; if that fails too the best is published and marked `published_with_problems` in verify.json.
+
+**Switches.** `[director] assets` (on) - off restores the old long-per-shot-prompt path. `[edit]` holds the model, LoRA (2509 Lightning 4-step works on 2511), steps 4, cfg 1.0, keyframe size, candidates.
+
+**Measured, 2026-11-27/28.** Prompt cap is 5000 both sides (ramp to 3994 clean, no trip). Keyframe ~25-33 s at 4 steps. Leo + Harry: 3/7 clean before the audit fixes, 34/35 across five runs after. Paris stroll with the cast split into two subjects: 7/7 clean, first candidate every time.
+
+**Rules proven the hard way (do not undo):**
+1. CROP a photographed subject, never redraw it. 2. Apply additions once to the ASSET. 3. NAME a reference slot and never describe it - but a SUBJECT's slot must also say WHAT it is ("Leo, chocolate labrador, floppy ears"), or the model keeps the colour and invents the breed. Only the PLACE is left undescribed. 4. Draw keyframes at native resolution. 5. A posed keyframe is fine - Wan supplies the motion. 6. EVERYTHING IS A SUBJECT - person, dog, car, product. No prompt may say "person", "face", "hair", "clothing", "head" of a subject in general. 7. A formatting limit must never fail a job - cut instead (two whole videos died this way). 8. Chaining is dead: every vendor exposes it, none recommends it, and a measured 10-link test showed detail at ~61% by clip 4.
+
+**OPEN, highest value first.**
+1. **A crop box can clip the subject's head**, and then its asset has no face, so every shot invents one. This is the live cause of "my face is heavily distorted". Fix: pad the box generously vertically (matting now removes whatever extra the box catches, so a loose box is free) while keeping horizontal separation strict, and re-cut if the matted subject touches the top edge.
+2. The compose step still RE-DRAWS a subject; matting only guarantees the reference. The one thing measured to preserve identity exactly is compositing - paste the matted cut-out into the plate and run a low-denoise pass only to blend the light (tested on Leo: his ears survived). Cost: the pose freezes as in the photo.
+3. Props travel from the photo into every shot (the wine glasses).
+4. Close shots sometimes lose the place; direction of travel in clips is unreliable.
+5. The checker over-fires on a crowd the script legitimately asked for.
+
+**Deleted on 2026-11-27 (do not look for them):** the `take` engine, `takes.py`, `wan_svi.py`, all clip chaining, `verify.check`/`fix_prompt`/`check_size`, the `[verify]` config. One director path only.
+
+### B0-old. Current state (2026-11-19; sources: the dated entries in B1)
 **What it is.** `agents/img_video/` turns a request into a picture set or a narrated video. Telegram -> bridge -> gateway (:8300) -> OpenCode -> MCP wrapper `mcp/img_video` -> agent -> ComfyUI on the 3090 box (container `comfyui-limited`, :8188). Pipeline: plan -> research (one question via the gateway, 21-54 s) -> director (local Qwen3.6-35B-A3B, thinking off) || pictures (streamed through a queue) -> storyboard -> voice (CPU Chatterbox) || clips (Wan 2.2 14B image-to-video, a two-job batch: A = high-noise expert, B = low-noise expert, INT8 ConvRot, 3 steps, LoRA lightx2v) -> ffmpeg assembly -> bridge delivery. CLI: `cd agents/img_video && python3 -m img_video run "<query>" --count 10 --aspect 9:16 [--video]`.
 
 **Owner goal (stated repeatedly):** a 5-minute video done in at most 2 minutes, no quality loss. Not reachable by tuning one box: about 18x throughput is needed (about 5 H100-class GPUs or about 18 3090s). The "cloud GPUs or your own hardware?" question was never answered.
