@@ -22,12 +22,15 @@ import subprocess
 import time
 
 from . import comfy, llm, progress
+from .guard import cut
 from .jobs import fingerprint
 
 FRAMINGS = ("wide", "medium", "close")
 MAX_IN_SHOT = 2          # Picture 1 is the plate, so two characters fill the three slots the edit model is given
-PLATE_CHARS, ACTION_CHARS, LOOK_CHARS = 500, 200, 160      # room for the 40-70 words asked for, a sentence of action and the style's look: every prompt built here then stays well under the 3090's ceiling,
-                                                           # which the long-prompt resets of 2026-11-17 are the reason to respect even though guard.trim_workflow is the thing that enforces it
+PROMPT_CEILING = 1000                                                            # never send the 3090 more than this: the owner's ceiling for this box, and prompts of about 1,200 characters reset it on 2026-11-17
+PLATE_CHARS, ACTION_CHARS, LOOK_CHARS, APPEARANCE_CHARS, ADD_CHARS, NAME_CHARS = 500, 150, 70, 320, 160, 24
+# Room for the plate's 40-70 words, a sentence of action, the style's look, a character's fixed appearance (director.CHAR_CAP_MAX), what the request adds to a photographed person, and a name.
+# Sized together so the longest prompt built here - the compose prompt, which repeats every name twice - is exactly at the ceiling when every one of them is full. test_filmset checks that.
 
 
 def on(cfg, req):
@@ -62,7 +65,7 @@ def norm_places(an, n):
         if not isinstance(p, dict): continue
         pid = _handle(p.get("id") or p.get("name"))
         if not pid or pid in seen or not str(p.get("plate") or "").strip(): continue
-        seen.add(pid); places.append({"id": pid, "name": " ".join(str(p.get("name") or pid).split())[:60], "plate": " ".join(str(p["plate"]).split())[:PLATE_CHARS]})
+        seen.add(pid); places.append({"id": pid, "name": " ".join(str(p.get("name") or pid).split())[:60], "plate": cut(" ".join(str(p["plate"]).split()), PLATE_CHARS)})
     an["places"] = places
     prev = places[0]["id"] if places else ""
     for sh in (an.get("shot_list") or [])[:n]:
@@ -75,23 +78,34 @@ def norm_places(an, n):
 def shot_spec(sh, ids, action):
     """What one shot needs from its assets: the place it is composed on, how much of that place the camera sees, who is in it (at most two) and what they are doing now."""
     return {"place": sh.get("place", ""), "framing": sh.get("framing", "medium") if sh.get("framing") in FRAMINGS else "medium",
-            "who": list(ids)[:MAX_IN_SHOT], "action": " ".join(str(action or "").split())[:ACTION_CHARS]}
+            "who": list(ids)[:MAX_IN_SHOT], "action": cut(" ".join(str(action or "").split()), ACTION_CHARS)}
 
 
-def assets(an, dec, look):
-    """The assets to make once, before any shot: one picture per character and one per place used. A character the user photographed carries which photo and which person in it they are
-    ("1.2" = photo 1, the second person left to right), so the crop takes the right one, and `add` is only what the REQUEST adds to them - their photo already shows the rest,
+AT_ORDER = {"left": 0, "center": 1, "only": 1, "right": 2}
+
+
+def _rank(subs, j):
+    """Where subject j (1-based, as the photo descriptions list them) stands LEFT TO RIGHT among the people in that photo. The boxes the vision model returns are sorted by x, the description list is not:
+    a photo whose people were listed right first would otherwise crop the wrong person onto the wrong character, which is the one failure this whole path exists to prevent."""
+    if not 1 <= j <= len(subs): return 1
+    order = sorted(range(len(subs)), key=lambda i: (AT_ORDER.get(subs[i].get("at"), 1), i))
+    return order.index(j - 1) + 1
+
+
+def assets(an, dec, look, subjects=()):
+    """The assets to make once, before any shot: one picture per character and one per place used. A character the user photographed carries which photo they are in and where they stand in it
+    left to right (`subjects` = what each photo shows, from director.describe_photos), so the crop takes the right one, and `add` is only what the REQUEST adds to them - their photo already shows the rest,
     and that addition is put on them by the one edit of the crop, which every shot then inherits. A character without a photo carries the look the director fixed for them."""
     stated = {c["id"]: (c.get("stated_look") or "").strip(" .") for c in (an.get("characters") or [])}
     inside = {c["id"]: (c.get("in") or []) for c in (an.get("characters") or [])}
     used = {sh.get("place") for sh in (an.get("shot_list") or [])}
-    out = {"look": " ".join(str(look or "").split())[:LOOK_CHARS], "characters": [], "places": [p for p in (an.get("places") or []) if p["id"] in used]}
+    out = {"look": cut(" ".join(str(look or "").split()), LOOK_CHARS), "characters": [], "places": [p for p in (an.get("places") or []) if p["id"] in used]}
     for c in dec.get("cast") or []:
-        a = {"id": c["id"], "name": c["name"]}
+        a = {"id": c["id"], "name": cut(c["name"], NAME_CHARS)}
         if c.get("photo") and c.get("photos") and not c.get("portrait"):
-            k = c["photos"][0]
-            a["photo"] = k; a["person"] = min((int(x.split(".")[1]) for x in inside.get(c["id"], []) if x.startswith(f"{k}.") and x.split(".")[1].isdigit()), default=1); a["add"] = stated.get(c["id"], "")[:LOOK_CHARS]
-        else: a["look"] = (c.get("appearance") or "")[:2 * LOOK_CHARS]
+            k = c["photos"][0]; j = min((int(x.split(".")[1]) for x in inside.get(c["id"], []) if x.startswith(f"{k}.") and x.split(".")[1].isdigit()), default=1)
+            a["photo"] = k; a["person"] = _rank(subjects[k - 1] if 1 <= k <= len(subjects) else [], j); a["add"] = cut(stated.get(c["id"], ""), ADD_CHARS)
+        else: a["look"] = cut(c.get("appearance") or "", APPEARANCE_CHARS)
         out["characters"].append(a)
     return out
 
@@ -270,6 +284,7 @@ def draw(job, cfg, caps, source, plate_size):
     spec = source.assets; look = spec.get("look") or ""
     n = job.read("plan.json")["count"]; kw, kh = keyframe_size(cfg, caps, job.state["request"])
     d = job.dir / "assets"; d.mkdir(exist_ok=True); render = 0.0
+    progress.update(pictures_done=0, pictures_total=n)                   # the assets take minutes before the first keyframe: the live status says 0/N instead of "waiting" all that time
     paths = _crops(job, cfg, spec, d)                                    # 1 the photographed characters: ffmpeg only
 
     drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
@@ -287,7 +302,7 @@ def draw(job, cfg, caps, source, plate_size):
         if a["id"] not in paths or a["id"] in drawn: continue
         add = (a.get("add") or "").strip(" .")
         try:
-            png, s = comfy.edit_image(base, e, clean_prompt(add), [comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")], _seed(job, "clean", a["id"]), int(e["asset_width"]), int(e["asset_height"]), c["timeout"])
+            png, s = comfy.edit_image(base, e, clean_prompt(add), [comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")], _seed(job, "clean", a["id"]), kw, kh, c["timeout"])      # at the keyframe size: this picture is what every shot copies, and a small one loses the face and the hands
             render += s; p = d / f"char_{a['id']}_clean.png"; p.write_bytes(png); paths[a["id"]] = p
             job.log(f"  asset {a['name']}: background cleaned in {s:.1f}s" + (f", plus what the request adds ({add})" if add else ""))
         except (comfy.ComfyError, OSError) as ex:

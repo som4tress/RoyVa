@@ -5,6 +5,7 @@ what the request adds to that person is put on their asset by its one edit, so e
 The 3090 is mocked throughout: only ffmpeg and the graphs posted to ComfyUI are real."""
 import copy
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -55,7 +56,7 @@ COLORS = ("red", "green", "blue", "yellow", "white", "orange", "navy", "olive")
 def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framings=None, action=ACTION):
     """The shared fake director, plus what the asset path asks for: the places and each shot's place and framing."""
     base = make_fake(characters, shot_chars, appearance=LOOKS)
-    n = len(shot_chars); pls = shot_places or [places[0]["id"]] * n; frs = framings or ["medium"] * n
+    n = len(shot_chars); pls = shot_places or [places[0]["id"] if places else ""] * n; frs = framings or ["medium"] * n
 
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if "before anything is drawn. First" in system:
@@ -67,7 +68,7 @@ def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framing
         else:
             return base(c, system, user, temperature, max_tokens, check, attempts)
         err = check(o) if check else None
-        if err and "repeats line" in err: err = check(o)
+        if err and ("repeats line" in err or "places must" in err): err = check(o)      # the writer keeps its answer; both of these are asked only once
         assert err is None, err
         return o
     return fake
@@ -87,15 +88,22 @@ def vision(photo=SOLO, boxes=BOXES, checks=None):
     return ask
 
 
-def run_director(characters, shot_chars, cfg=None, photo=True, **kw):
-    """The director alone; returns (job dir kept open, items.json, the messages it fed the picture stage)."""
+_DIRS = []
+
+
+def tearDownModule():
+    for d in _DIRS: shutil.rmtree(d, ignore_errors=True)
+
+
+def run_director(characters, shot_chars, cfg=None, photo=True, subjects=SOLO, **kw):
+    """The director alone; returns (the job, kept on disk for the picture stage, items.json, the messages it fed the picture stage)."""
     msgs = []
-    d = tempfile.mkdtemp(); (Path(d) / "jobs").mkdir()
+    d = tempfile.mkdtemp(); _DIRS.append(d); (Path(d) / "jobs").mkdir()
     job = Job.create(Path(d) / "jobs", {"query": "q", "count": len(shot_chars), "aspect": "16:9", "video": True})
     if photo:
         p = Path(d) / "me.png"; p.write_bytes(png_bytes("white", 200, 300)); job.add_references([p])
     job.write("plan.json", {"count": len(shot_chars), "needs_web": False, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
-    with mock.patch.object(llm, "ask_json", fake_writer(characters, shot_chars, **kw)), mock.patch.object(llm, "ask_about_image", side_effect=vision()):
+    with mock.patch.object(llm, "ask_json", fake_writer(characters, shot_chars, **kw)), mock.patch.object(llm, "ask_about_image", side_effect=vision(photo=subjects)):
         director.direct(job, cfg or CFG, CAPS, feed=msgs.append)
     return job, job.read("items.json"), msgs
 
@@ -152,6 +160,12 @@ class TheDirectorPlansTheAssets(unittest.TestCase):
         self.assertNotIn("assets", it); self.assertTrue(all("film" not in x for x in it["items"]))
         self.assertTrue(all("expect" in x for x in it["items"])); self.assertIn("portraits", it)
 
+    def test_a_writer_that_gives_no_places_is_asked_once_and_then_the_video_is_drawn_the_old_way(self):
+        """The places are asked for in the same call as the shot list. Failing the job over them would kill videos that used to work, so it is asked once and the old path takes over."""
+        _, it, msgs = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus", "pal"]], places=[])
+        self.assertNotIn("assets", it); self.assertTrue(all("film" not in x for x in it["items"]))
+        self.assertIn("portraits", it); self.assertTrue(all("expect" in x for x in it["items"]))      # the old path, whole: portraits and the narrow check
+
     def test_an_unknown_or_missing_place_falls_back_instead_of_leaving_a_shot_with_no_plate(self):
         an = {"places": [{"id": "Track One", "name": "the track", "plate": PLATE}, {"id": "nope", "name": "x"}],
               "shot_list": [{"place": "track_one"}, {"place": "ghost"}, {}]}
@@ -177,6 +191,8 @@ class AssetsAreMadeOnce(unittest.TestCase):
         clean = [p for p in r["edit"] if p.startswith("Picture 1 is a person.")]
         self.assertEqual(len(clean), 1)                                                         # ONE edit, before any shot: every shot then inherits the addition
         self.assertIn(GLOVES, clean[0]); self.assertIn("plain light grey background", clean[0]); self.assertIn("empty hands", clean[0])
+        g = next(g for g in r["graphs"] if any(str(n["inputs"].get("prompt", "")).startswith("Picture 1 is a person.") for n in g.values()))
+        self.assertEqual((g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]), (1328, 744))          # the picture every shot copies: drawn at the keyframe size, not at the asset size
         self.assertTrue(all(GLOVES not in p for p in r["t2i"]))
 
     def test_a_character_without_a_photo_is_drawn_alone_and_every_place_is_drawn_empty(self):
@@ -193,6 +209,17 @@ class AssetsAreMadeOnce(unittest.TestCase):
         r = run_pictures(job)
         kinds = ["t2i" if any(n.get("class_type") == "TextEncodeQwenImage21" for n in g.values()) else "edit" for g in r["graphs"]]
         self.assertEqual(kinds, sorted(kinds, key=lambda k: k != "t2i"), kinds)
+
+    TWO_SUBJECTS = json.dumps({"subjects": [{"at": "right", "look": "bearded man, white shirt"}, {"at": "left", "look": "short grey hair"}]})
+    TWO_BOXES = json.dumps({"boxes": [{"name": "x", "box": [0, 0, 200, 1000]}, {"name": "y", "box": [300, 0, 1000, 1000]}]})
+
+    def test_the_crop_follows_where_that_person_stands_left_to_right_not_the_order_they_were_listed_in(self):
+        """The boxes come back sorted by x, the photo descriptions do not: a photo whose people were listed right first used to crop the wrong person onto the character."""
+        mate = {"id": "pal", "name": "Pal", "origin": "named", "role": "the mechanic", "in": ["1.2"]}
+        job, _, _ = run_director([PHOTO_CHAR, mate], [["hus", "pal"]], subjects=self.TWO_SUBJECTS)
+        run_pictures(job, boxes=self.TWO_BOXES)
+        self.assertEqual(filmset.size_of(job.dir / "assets" / "char_hus.png")[0], 148)      # listed first but standing on the RIGHT: the second box
+        self.assertEqual(filmset.size_of(job.dir / "assets" / "char_pal.png")[0], 42)
 
     def test_a_photo_the_vision_model_cannot_place_is_used_whole_rather_than_redrawn(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
@@ -235,13 +262,14 @@ class TheComposePrompt(unittest.TestCase):
         an = {"places": [{"id": "p", "name": "n", "plate": "word " * 400}], "shot_list": [{"place": "p", "framing": "close"}],
               "characters": [{"id": "a", "stated_look": "gloved " * 200, "in": ["1.1"]}, {"id": "b", "stated_look": "", "in": []}]}
         filmset.norm_places(an, 1)
-        spec = filmset.assets(an, {"cast": [{"id": "a", "name": "A", "photo": True, "photos": [1]}, {"id": "b", "name": "B", "appearance": "tall " * 100}]}, "painterly " * 100)
+        spec = filmset.assets(an, {"cast": [{"id": "a", "name": "Aaa " * 20, "photo": True, "photos": [1]}, {"id": "b", "name": "Bbb " * 20, "appearance": "tall " * 100}]}, "painterly " * 100)
         film = filmset.shot_spec(an["shot_list"][0], ["a", "b"], "they walk " * 100)
+        nms = [x["name"] for x in spec["characters"]]
         built = [filmset.PLATE_PROMPT.format(plate=an["places"][0]["plate"], style=spec["look"]),
-                 filmset.CHAR_PROMPT.format(look=spec["characters"][1]["look"], name="B", style=spec["look"]),
+                 filmset.CHAR_PROMPT.format(look=spec["characters"][1]["look"], name=nms[1], style=spec["look"]),
                  filmset.clean_prompt(spec["characters"][0]["add"]),
-                 filmset.compose_prompt(["the place", "A", "B"], ["A", "B"], film["action"], film["framing"], spec["look"])]
-        for p in built: self.assertLess(len(p), 1500, f"{len(p)}: {p[:60]}")
+                 filmset.compose_prompt(["the place"] + nms, nms, film["action"], film["framing"], spec["look"])]
+        for p in built: self.assertLessEqual(len(p), filmset.PROMPT_CEILING, f"{len(p)}: {p[:60]}")
 
     def test_a_shot_with_nobody_in_it_keeps_the_place_and_asks_for_no_one(self):
         p = filmset.compose_prompt(["the place"], [], "wind moves the grass", "wide", "anime")

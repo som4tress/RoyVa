@@ -374,7 +374,7 @@ def photo_brief(req, subjects):
 
 def analyze(job, cfg, caps, p, req, res, n, sat):
     lim = cfg["limits"]; subjects = describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []; known = {f"{k}.{j}" for k, subs in enumerate(subjects, 1) for j in range(1, len(subs) + 1)}; asked = []
-    fs = filmset.on(cfg, req)                 # [director] assets: the shots are composed onto a picture of their place, so the places are planned here, with the shot list, before anything is drawn
+    fs = filmset.on(cfg, req); places_asked = []     # [director] assets: the shots are composed onto a picture of their place, so the places are planned here, with the shot list, before anything is drawn
     for attempt in range(lim["max_research_queries"] + 1):
         def check(o):
             _as_list(o, "rules", "open_details")
@@ -388,7 +388,8 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
             if len(sl) < n: return f"shot_list has {len(sl)} entries, need {n}"
             if not all(_s(x, "topic") and _s(x, "purpose") for x in sl[:n]): return "every shot_list entry needs topic and purpose"
             if not _s(o, "intent") or not _s(o, "title") or not isinstance(o.get("rules"), list) or not isinstance(o.get("open_details"), list): return "need intent, title, rules (list) and open_details (list)"
-            if fs and not [x for x in (o.get("places") if isinstance(o.get("places"), list) else []) if isinstance(x, dict) and _s(x, "plate")]: return "places must list every place the shots happen in, each with an id and a plate: that place with nobody in it"
+            if fs and not places_asked and not [x for x in (o.get("places") if isinstance(o.get("places"), list) else []) if isinstance(x, dict) and _s(x, "plate")]:
+                places_asked.append(1); return "places must list every place the shots happen in, each with an id and a plate: that place with nobody in it"      # asked once; an answer without them is accepted and the video is drawn the old way
             return None
         try:
             o = llm.ask_json(cfg["llm"], "You are the director who plans a set of generated pictures before anything is drawn. First analyze what the request really needs.",
@@ -405,7 +406,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) and not fs else "") + (filmset.PLACES_CLAUSE if fs else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
-            if fs: filmset.norm_places(an, n)                      # the places and each shot's place and framing, whatever the model returned
+            if fs and not filmset.norm_places(an, n)["places"]: job.log("  no places in the plan: this video is drawn the old way, one description per shot")      # whatever the model returned; without places there is nothing to compose onto
             if known and not any(c["origin"] == "photo" for c in an["characters"]): job.log("  photos NOT USED: the director could not tie any character to the people in them")
             return an
         except llm.LLMError as e:
@@ -798,7 +799,7 @@ def _direct(job, cfg, caps, feed):
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
     fs = filmset.on(cfg, req) and bool(an.get("places"))                 # the asset path replaces portraits, clean references and the fixed set: every character and every place already gets its own picture
-    spec = filmset.assets(an, dec, dec["style"]["look"]) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
+    spec = filmset.assets(an, dec, dec["style"]["look"], describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
     if spec:
         job.log("  assets to make once, before any shot: " + ", ".join(f"{a['name']} ({'cropped from photo ' + str(a['photo']) if a.get('photo') else 'drawn'})" for a in spec["characters"])
                 + (" | plates: " + ", ".join(p["name"] for p in spec["places"]) if spec["places"] else ""))
