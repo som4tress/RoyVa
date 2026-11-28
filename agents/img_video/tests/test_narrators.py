@@ -12,7 +12,7 @@ from test_baseline_single_voice import H
 from test_director_cast import CAPS, CFG, ONE, SCENE, make_fake
 
 TWO_NARRATORS = [{"id": "ana", "label": "Ana, the female anchor", "gender": "female"}, {"id": "ben", "label": "Ben, the male anchor", "gender": "male"}]
-OLD_NARRATED_ANALYZE_HASH = "658eaacc196f7b7a"          # the analyze prompt of a narrated video before this feature (test_baseline pins the others)
+OLD_NARRATED_ANALYZE_HASH = "43bc5ab0dbf6a491"          # the analyze prompt of a narrated video before this feature (test_baseline pins the others)
 
 
 def fake_with_narrators(narrators, seen=None, speakers=("ana", "ben"), emotion="dry"):

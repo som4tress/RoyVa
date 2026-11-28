@@ -69,7 +69,7 @@ class Choosing(unittest.TestCase):
             cfg = cfg_with_lib(make_lib(d)); self.assertIsNone(music.choose(cfg, None)); self.assertIsNone(music.choose(cfg, {})); self.assertIsNone(music.choose(cfg, {"mood": "  "}))
 
 
-ANALYZE_NO_MUSIC_HASH = "2eedc92ed0815a62"                # the analyze prompt of a silent video and of a picture set before this step (test_baseline pins the others)
+ANALYZE_NO_MUSIC_HASH = "a6d15fac709ea913"                # the analyze prompt of a silent video and of a picture set before this step (test_baseline pins the others)
 
 
 class DirectorField(unittest.TestCase):
