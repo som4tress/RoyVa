@@ -7,6 +7,7 @@ import copy
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -118,7 +119,15 @@ def prompt_of(wf):
     return next((str(n["inputs"].get("prompt") or "") for n in wf.values() if str(n.get("class_type", "")).startswith("TextEncodeQwenImage") and n["inputs"].get("prompt")), "")
 
 
-def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None):
+def fake_matte(cfg, src, dst, log=lambda m: None):
+    """What the matting worker leaves behind: the subject on a plain grey canvas of the crop's OWN size (that size is what the one edit is sized from, so it has to be real).
+    Mocked by default in every test here, the way the 3090 is: the real worker is a venv of its own and 0.3 s of CPU per call."""
+    w, h = filmset.size_of(src)
+    dst.write_bytes(png_bytes("gray", w, h))
+    return 0.1
+
+
+def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None, matte=fake_matte):
     """The picture stage with the 3090 mocked at comfy.run, so the real graphs (and the real prompts in them) are what the test sees.
     `fail` is a test on the graph's prompt: the box refuses that render, which is how a dead asset or a dead plate is played back."""
     graphs, uploads = [], []
@@ -130,7 +139,7 @@ def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None
     look = vision(boxes=boxes, checks=checks, assets=assets)
     with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "edit_preflight"), \
          mock.patch.object(comfy, "run", side_effect=run), mock.patch.object(comfy, "upload", side_effect=lambda base, data, name: uploads.append((name, data)) or name), \
-         mock.patch.object(llm, "ask_about_image", side_effect=look):
+         mock.patch.object(filmset, "matte", side_effect=matte), mock.patch.object(llm, "ask_about_image", side_effect=look):
         render = pipeline._images(job, cfg or CFG, CAPS, pipeline.ListSource(job))
     return {"graphs": graphs, "uploads": uploads, "render": render, "asked": look.asked,
             "t2i": prompts(graphs, "TextEncodeQwenImage21"), "edit": prompts(graphs, "TextEncodeQwenImageEditPlus")}
@@ -241,6 +250,86 @@ class AssetsAreMadeOnce(unittest.TestCase):
         r = run_pictures(job, boxes="not json")
         self.assertFalse(any("Husband" in p for p in r["t2i"]), r["t2i"])
         self.assertFalse((job.dir / "assets" / "char_hus.png").exists())
+
+
+class ACroppedSubjectIsMattedNotRedrawn(unittest.TestCase):
+    """Measured 2026-11-28: the one generative "clean" edit REDRAWS a cropped subject, and a small dark night photo has too little face detail to survive that - a photographed woman came back
+    as a visibly different one. The same crop matted (rembg, 0.1 s on the CPU) was unmistakably her. So a crop is now MATTED and stood on grey, and the generative edit is kept only for an addition."""
+    NO_ADD = dict(PHOTO_CHAR, stated_look="")            # the request adds nothing to this subject: their photo already shows everything about them
+
+    def test_a_crop_is_matted_and_never_passed_through_the_generative_clean_when_nothing_is_added(self):
+        job, it, _ = run_director([self.NO_ADD], [["hus"]])
+        self.assertEqual(it["assets"]["characters"][0]["add"], "")
+        r = run_pictures(job)
+        self.assertEqual([p for p in r["edit"] if p.startswith("Picture 1 shows one subject")], [])      # not one generative edit of the user's own subject
+        self.assertFalse((job.dir / "assets" / "char_hus_clean.png").exists())
+        matted = job.dir / "assets" / "char_hus_matte.png"
+        self.assertTrue(matted.is_file())
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_hus.png"], matted.read_bytes())              # what every shot is composed from IS the matte
+        log = (job.dir / "log.txt").read_text(); self.assertIn("matted in 0.1s, pixels untouched", log)
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertEqual([(x["attempt"], x["ok"], x["kept"]) for x in rows], [(1, True, True)])           # checked like any other asset, made once: rembg is deterministic
+
+    def test_a_matte_the_check_dislikes_is_still_kept_because_the_only_other_way_to_make_it_is_the_redraw(self):
+        job, _, _ = run_director([self.NO_ADD], [["hus"]])
+        r = run_pictures(job, assets=[asset_check(how_many=2)])
+        self.assertEqual([p for p in r["edit"] if p.startswith("Picture 1 shows one subject")], [])
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertEqual((rows[-1]["ok"], rows[-1]["problems"]), (False, ["1 stranger(s) in the frame"])); self.assertTrue(rows[-1]["kept"])
+        self.assertIn("the matte is kept anyway with 1 stranger(s)", (job.dir / "log.txt").read_text())
+
+    def test_the_generative_edit_still_runs_when_the_request_adds_something_and_it_edits_the_matte(self):
+        job, it, _ = run_director([PHOTO_CHAR], [["hus"]])
+        self.assertEqual(it["assets"]["characters"][0]["add"], GLOVES)
+        r = run_pictures(job)
+        clean = [p for p in r["edit"] if p.startswith("Picture 1 shows one subject")]
+        self.assertEqual(len(clean), 1); self.assertIn(GLOVES, clean[0])                                 # ONE edit, and it is the only way an addition reaches every shot
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_raw_hus.png"], (job.dir / "assets" / "char_hus_matte.png").read_bytes())      # edited on the MATTE, not on the raw crop
+        self.assertTrue((job.dir / "assets" / "char_hus_clean.png").is_file())
+        self.assertIn("what the request adds, put on", (job.dir / "log.txt").read_text())
+
+    def test_matting_that_fails_falls_back_to_the_generative_clean_and_says_why(self):
+        def dead(cfg, src, dst, log=lambda m: None): raise filmset.MatteError("rembg is not installed")
+        job, _, _ = run_director([PHOTO_CHAR], [["hus"]])
+        r = run_pictures(job, matte=dead)
+        self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 shows one subject")]), 1)
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_raw_hus.png"], (job.dir / "assets" / "char_hus.png").read_bytes())            # the raw crop: there is no matte
+        self.assertIn("matting failed (rembg is not installed); the background is cleaned by the model instead", (job.dir / "log.txt").read_text())
+
+    def test_a_subject_with_no_photo_is_drawn_exactly_as_before(self):
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        r = run_pictures(job)
+        self.assertEqual(len([p for p in r["t2i"] if "Pal" in p]), 1)
+        self.assertFalse(any(p.name.endswith("_matte.png") for p in (job.dir / "assets").iterdir()))      # nothing to matte: a drawn asset is already alone on grey
+
+    def worker(self, out_png, answer, code=0):
+        """subprocess.run, with ONLY the matte worker faked: filmset's ffmpeg calls go through to the real thing (the grey canvas and the size are what is being tested)."""
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if "matte_worker.py" not in " ".join(map(str, cmd)): return real(cmd, **kw)
+            if out_png: Path(cmd[-2]).write_bytes(out_png)
+            return subprocess.CompletedProcess(cmd, code, answer, "")
+        return run
+
+    def test_the_matte_is_a_flat_grey_picture_of_the_cuts_own_size_so_nothing_downstream_meets_an_alpha_channel(self):
+        cfg = dict(CFG, matte={"python": sys.executable, "model": "u2net"})
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "c.png"; src.write_bytes(png_bytes("white", 90, 260)); dst = Path(d) / "m.png"
+            with mock.patch.object(filmset.subprocess, "run", side_effect=self.worker(png_bytes("blue", 90, 260), json.dumps({"secs": 0.1, "alpha": 0.25}))):
+                self.assertGreaterEqual(filmset.matte(cfg, src, dst), 0.0)
+            self.assertEqual(filmset.size_of(dst), (90, 260))                                            # the crop's own size: the one edit is sized from it
+            pix = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", str(dst)], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(pix, "rgb24")                                                               # flat on grey: no alpha for the upload, the check sheets or the edit model to surprise
+
+    def test_a_worker_that_fails_or_finds_no_subject_raises_rather_than_handing_back_an_empty_asset(self):
+        cfg = dict(CFG, matte={"python": sys.executable, "model": "u2net"})
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "c.png"; src.write_bytes(png_bytes("white", 90, 260))
+            for out, answer, code in ((png_bytes("blue", 90, 260), json.dumps({"alpha": 0.0}), 0), (None, "", 1), (png_bytes("blue", 90, 260), "", 1)):
+                with mock.patch.object(filmset.subprocess, "run", side_effect=self.worker(out, answer, code)):
+                    self.assertRaises(filmset.MatteError, filmset.matte, cfg, src, Path(d) / "m.png")
+            self.assertRaises(filmset.MatteError, filmset.matte, dict(CFG, matte={"python": "/no/such/python"}), src, Path(d) / "m.png")
 
 
 class TheComposePrompt(unittest.TestCase):
@@ -607,6 +696,56 @@ class CropBoxes(unittest.TestCase):
             self.assertEqual(len(got), 2)                                                     # never dropped: index 2 would shift onto its neighbour's box
 
 
+class OneSubjectPerBox(unittest.TestCase):
+    """The box IS what the matting model is given, and everything inside a crop is foreground to it: the first real matte of a photo was messy only because the one box held BOTH people."""
+    def test_the_question_asks_for_one_tight_box_per_subject_and_still_assumes_no_person(self):
+        q = filmset.BOXES_ASK.format(names="Leo")
+        self.assertTrue(q.startswith("Locate every subject"))                                 # a photo of a dog has no PERSON to find
+        self.assertIn("EXACTLY ONE box per subject", q); self.assertIn("must not contain any part of a neighbouring subject", q)
+        for w in NoPromptAssumesTheSubjectIsAPerson.BODY: self.assertNotIn(w, q, w)
+
+    def test_two_overlapping_boxes_are_split_at_the_middle_so_neither_holds_the_other_subject(self):
+        self.assertEqual(filmset.separate([[0, 0, 600, 1000], [400, 0, 1000, 1000]]), [[0, 0, 500, 1000], [500, 0, 1000, 1000]])
+        self.assertEqual(filmset.separate([[0, 0, 1000, 600], [0, 400, 1000, 1000]]), [[0, 0, 1000, 500], [0, 500, 1000, 1000]])      # the axis they overlap least, whichever it is
+        self.assertEqual(filmset.separate([[0, 0, 400, 1000], [600, 0, 1000, 1000]]), [[0, 0, 400, 1000], [600, 0, 1000, 1000]])      # already apart: untouched
+        self.assertEqual(filmset.separate([[600, 0, 1000, 1000], [0, 0, 700, 1000]]), [[600, 0, 1000, 1000], [0, 0, 600, 1000]])      # right box first: order is the subject it belongs to, never re-sorted
+
+    def test_an_uneven_overlap_leaves_the_larger_share_to_the_box_it_lies_nearer_to(self):
+        a, b = filmset.separate([[0, 0, 600, 1000], [500, 0, 700, 1000]])
+        self.assertEqual((a[2], b[0]), (500, 500))                                            # the small box sits almost entirely in the overlap: it keeps all of it, the big one steps out
+        self.assertGreater((b[2] - b[0]) / 200.0, 0.9)
+
+    def test_a_box_that_swallowed_its_neighbour_is_cut_back_to_them_instead_of_down_the_middle_of_them(self):
+        """The measured failure: one box held BOTH people, so the matte came out with two subjects in it. That box reaches past its neighbour on ONE side only."""
+        said = []
+        self.assertEqual(filmset.separate([[100, 0, 850, 1000], [500, 0, 900, 1000]], said.append), [[100, 0, 500, 1000], [500, 0, 900, 1000]])
+        self.assertEqual(filmset.separate([[500, 0, 900, 1000], [100, 0, 850, 1000]]), [[500, 0, 900, 1000], [100, 0, 500, 1000]])      # whichever way round they come
+        self.assertEqual(said, [])                                                            # a cut was possible, so nothing is left for the matting model to find two subjects in
+
+    def test_one_box_inside_another_is_left_alone_because_splitting_it_would_cut_a_subject_in_half(self):
+        said = []
+        self.assertEqual(filmset.separate([[0, 0, 1000, 1000], [400, 400, 600, 600]], said.append), [[0, 0, 1000, 1000], [400, 400, 600, 600]])
+        self.assertTrue(any("inside one another" in m for m in said), said)                   # a dog in front of a person: flagged in the log, not butchered
+        self.assertEqual(filmset.separate([[0, 0, 1000, 1000], [10, 0, 990, 1000]]), [[0, 0, 1000, 1000], [10, 0, 990, 1000]])      # the same subject found twice: cutting either one would cut it in half
+
+    def test_the_stage_separates_the_boxes_it_gets_and_logs_them_before_and_after(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "p.png"; p.write_bytes(png_bytes("white", 200, 300)); said = []
+            over = json.dumps({"boxes": [{"name": "x", "box": [0, 0, 600, 1000]}, {"name": "y", "box": [400, 0, 1000, 1000]}]})
+            with mock.patch.object(llm, "ask_about_image", return_value=over):
+                got = filmset._boxes(CFG, p, ["x", "y"], said.append)
+            self.assertEqual([b["box"] for b in got], [[0, 0, 500, 1000], [500, 0, 1000, 1000]])
+            self.assertEqual([b["name"] for b in got], ["x", "y"])                            # nothing dropped and nothing reordered: a box's place is the subject it belongs to
+            self.assertIn("[[0, 0, 600, 1000], [400, 0, 1000, 1000]] -> [[0, 0, 500, 1000], [500, 0, 1000, 1000]]", " ".join(said))
+
+    def test_the_pad_stops_half_way_to_the_next_subject_instead_of_putting_it_back_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "p.png"; src.write_bytes(png_bytes("white", 200, 300))
+            self.assertEqual(filmset.crop(src, Path(d) / "a.png", [0, 0, 500, 1000]), [106, 300])                                     # alone: the full 6%, so no ear or bumper is shaved off
+            self.assertEqual(filmset.crop(src, Path(d) / "b.png", [0, 0, 500, 1000], others=[[500, 0, 1000, 1000]]), [100, 300])      # touching its neighbour: nothing on that side
+            self.assertEqual(filmset.crop(src, Path(d) / "c.png", [0, 0, 500, 1000], others=[[0, 0, 1000, 1000]]), [106, 300])        # an overlapping box is not a gap: the pad is unchanged
+
+
 class SizesAndPlates(unittest.TestCase):
     def test_a_picture_keeps_its_own_aspect_at_about_a_megapixel_and_never_an_unrendered_shape(self):
         px = CFG["edit"]["width"] * CFG["edit"]["height"]
@@ -670,6 +809,11 @@ class Defaults(unittest.TestCase):
         self.assertEqual((e["steps"], e["cfg"], e["sampler"], e["scheduler"]), (4, 1.0, "euler", "simple"))
         self.assertEqual((e["width"], e["height"]), (1328, 744)); self.assertGreaterEqual(e["candidates"], 1)
         self.assertGreaterEqual(e["asset_candidates"], 1)                                     # draws of an asset that fails its own check; a crop is never redrawn, only its one clean edit is repeated
+
+    def test_the_shipped_config_points_at_the_matting_venv(self):
+        cfg, _ = config.load()
+        self.assertTrue(cfg["matte"]["python"].endswith("/runtime/matte/bin/python"), cfg["matte"]["python"])
+        self.assertEqual(cfg["matte"]["model"], "u2net")                                      # the model measured on 2026-11-28, cached under ~/.rembg so no job stops to download one
 
 
 if __name__ == "__main__":

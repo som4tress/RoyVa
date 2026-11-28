@@ -2,11 +2,13 @@
 Videos only, switched by [director] assets; off (or no [edit] model configured) leaves the old long-per-shot-prompt path exactly as it was.
 
   ASSETS, made once before any shot is drawn:
-    - a character the user attached a photo of is CROPPED out of that photo. NEVER redrawn: a redraw invented a different face, every time.
+    - a character the user attached a photo of is CROPPED out of that photo, one subject per crop box. NEVER redrawn: a redraw invented a different face, every time.
+    - that crop is then MATTED (rembg, out of process, no GPU) and stood on a plain light grey canvas: its own pixels, untouched. The generative "clean" edit this replaced redrew the
+      subject - on a small dark night photo a photographed woman came back as a visibly different one (measured 2026-11-28).
     - a character with no photo is DRAWN once by Qwen-Image 2.1, alone and whole, on a plain light grey background.
     - every place the FIRST n shots use is DRAWN once, empty of every subject: "the plate".
-    - a cropped asset then gets ONE edit by Qwen-Image-Edit, at the crop's own aspect: plain grey background, empty hands, plus anything the REQUEST adds to that subject
-      ("wearing black leather gloves"). That one edit is how an addition reaches every shot, because every shot is composed from this picture.
+    - ONE edit by Qwen-Image-Edit, at the picture's own aspect, is kept for the case where the REQUEST adds something to a photographed subject ("wearing black leather gloves"): it is done on the
+      MATTED picture, and it is how an addition reaches every shot, because every shot is composed from this picture. A matte that fails falls back to that same edit cleaning the raw crop.
   EVERYTHING HERE IS A SUBJECT - a person, a dog, a car, a product - so no prompt below may describe one as a body: "from the chest up" and "everyone's head in frame" ask a dog or a car for
   anatomy it has not got (the measured failure of the same shape: a dog once described as a person). A render that fails (an asset, a plate) is never fatal: its shots are composed without it, the place in words instead of a plate.
   KEYFRAMES: Qwen-Image-Edit 2511 composes each shot through TextEncodeQwenImageEditPlus, which labels the connected images "Picture 1/2/3".
@@ -18,15 +20,18 @@ Videos only, switched by [director] assets; off (or no [edit] model configured) 
     When EVERY candidate has an identity problem the shot gets one last attempt SIMPLIFIED - its single most important subject and a plain action - because most of those failures are
     several subjects confused with each other; if that is not clean either, the best candidate is published and SAID to be published with problems, in the log and in verify.json.
   A DRAWN asset is checked the same way before anything is built on it (measured 2026-11-28: a weak drawn character - no robes, no glasses - was the reference for all seven shots of a run)
-    and redrawn up to [edit] asset_candidates times. A CROPPED asset is never redrawn, but its one clean edit is checked for "one subject, plain background" and re-edited if it is not.
+    and redrawn up to [edit] asset_candidates times. A PHOTOGRAPHED asset is never redrawn: its matte is checked for "one subject, plain background" and kept whatever the answer (rembg is
+    deterministic, and the only other way to make it is the redraw this replaced); when an addition is edited onto it, that edit is checked the same way and re-done up to the same number of times.
 
 Batched on purpose: all the Qwen-Image work (characters, plates) runs first, then all the Qwen-Image-Edit work (the one edit per crop, then the keyframes),
 because swapping the model on the 3090 costs about 40 s.
 """
 import json
+import os
 import re
 import subprocess
 import time
+from pathlib import Path
 
 from . import comfy, llm, progress
 from .guard import cut
@@ -138,8 +143,10 @@ CLEAN_PROMPT = ("Picture 1 shows one subject. Show that very same subject - what
                 "nothing else in the picture and nothing held. Never replace it with a different kind of subject.")      # naming a kind here turned a photo of a dog into a woman
 CLEAN_ADD = " The only change: {add}."
 
-BOXES_ASK = ('Locate every subject in this picture - whatever it is. Return JSON {{"boxes": [{{"name": "...", "box": [x1,y1,x2,y2]}}]}} with one box around the WHOLE of each subject, '
-             'coordinates 0 to 1000. Name them left to right using these names if they fit: {names}.')
+BOXES_ASK = ('Locate every subject in this picture - whatever it is. Return JSON {{"boxes": [{{"name": "...", "box": [x1,y1,x2,y2]}}]}} with EXACTLY ONE box per subject, around the WHOLE of '
+             'that one subject and nothing else, coordinates 0 to 1000. Keep every box tight: it must not contain any part of a neighbouring subject, however close they stand. '
+             'Name them left to right using these names if they fit: {names}.')
+# One box = one subject, tight: everything inside the crop is foreground to the matting model, so a box holding two subjects mattes both of them (the one thing the real matte got wrong on 2026-11-28).
 
 FRAMING_WORDS = {"wide": "A wide shot: the subjects are small in a broad view of the place.",      # kind-neutral on purpose: knees and chests belong to people, and the subject here may be a dog, a car or a product
                  "medium": "A medium shot: the upper two thirds of each subject.",
@@ -211,30 +218,116 @@ def size_of(p):
 MIN_BOX_AREA = 0.004      # 0.4% of the photo: smaller than that is not a subject but a model that answered in 0..1 (a silent 32x32 asset) or a stray box
 
 
-def box_01(box):
-    """One box the vision model returned, as (x1, y1, x2, y2) in 0..1 of the photo, or None when it is unusable. The model is asked for 0..1000 and mostly obeys, but it has answered
-    0..1 (which crops a 32x32 sliver in silence), it can swap the corners, and it can run past 1000 (an ffmpeg error nothing catches in _crops, which kills the job). Order, clamp, then judge the area."""
+def _ordered(box):
+    """One box as [x1, y1, x2, y2] in 0..1000, corners in order and clamped, or None when it is not a box at all. The model has swapped the corners and it has run past 1000
+    (an ffmpeg error nothing catches in _crops, which kills the job)."""
     try: v = [float(x) for x in box]
     except (TypeError, ValueError): return None
     if len(v) != 4 or any(x != x for x in v): return None                # noqa: PLR0124  NaN compares false against itself
     x1, x2 = sorted((v[0], v[2])); y1, y2 = sorted((v[1], v[3]))         # reversed corners: ordered, never dropped (dropping one shifts every later subject onto their neighbour's box)
-    x1, y1, x2, y2 = [min(1000.0, max(0.0, c)) / 1000.0 for c in (x1, y1, x2, y2)]
+    return [min(1000.0, max(0.0, c)) for c in (x1, y1, x2, y2)]
+
+
+def box_01(box):
+    """One box the vision model returned, as (x1, y1, x2, y2) in 0..1 of the photo, or None when it is unusable. The model is asked for 0..1000 and mostly obeys, but it has answered
+    0..1, which crops a 32x32 sliver in silence. Order and clamp, then judge the area."""
+    v = _ordered(box)
+    if v is None: return None
+    x1, y1, x2, y2 = [c / 1000.0 for c in v]
     return None if (x2 - x1) * (y2 - y1) < MIN_BOX_AREA else (x1, y1, x2, y2)
 
 
-def crop(src, dst, box, pad=0.06, log=lambda m: None):
-    """Cut one subject out of the user's photo. `box` is [x1,y1,x2,y2] in 0-1000 as the vision model returns it, widened by `pad` so a tight box does not shave off ears, hair or a bumper.
-    An unusable box keeps the WHOLE photo as the asset: a wrong crop is worse than an uncropped one, and this path must never redraw a photographed subject."""
+INSIDE = 0.8      # a box covering this much of another ON THE SPLIT AXIS has swallowed it rather than merely touched it: splitting that pair at the middle would cut the smaller subject in half
+SIDE = 0.1        # how far past the swallowed box the wide one must reach for that side to count as a real overhang (of the swallowed box's own width)
+
+
+def separate(boxes, log=lambda m: None):
+    """The same boxes, shrunk until no two of them overlap. ONE box must hold ONE subject, because everything inside the crop is foreground to the matting model: a box with the neighbour's
+    shoulder in it mattes two subjects, which is the one thing the real matte got wrong. A pair is split along the axis they overlap LEAST - the gap two subjects standing side by side are
+    really apart on - at the midpoint between their centres held inside the overlap: that is the middle of the overlap when the pair is even, and leaves the larger share to the box the
+    overlap lies nearer to when it is not. Nothing is dropped or reordered: a box's place in this list is the subject it belongs to (see _rank)."""
+    out = [_ordered(b) for b in boxes]
+    for i, a in enumerate(out):
+        for b in out[i + 1:]:
+            if a is None or b is None: continue
+            ov = [min(a[k + 2], b[k + 2]) - max(a[k], b[k]) for k in (0, 1)]
+            if min(ov) <= 0: continue                                    # they do not overlap at all: nothing to split
+            k = 0 if ov[0] <= ov[1] else 1
+            if ov[k] >= INSIDE * min(a[k + 2] - a[k], b[k + 2] - b[k]):      # one box has swallowed the other: the middle of that overlap runs through the smaller subject, so it is not where they part
+                nar, wid = (a, b) if a[k + 2] - a[k] <= b[k + 2] - b[k] else (b, a)
+                slack = SIDE * (nar[k + 2] - nar[k]); over = (nar[k] - wid[k] > slack, wid[k + 2] - nar[k + 2] > slack)
+                if over[0] == over[1]:                                   # it reaches past on both sides (one subject standing in front of another) or on neither (two boxes of the same subject): nothing can be cut without cutting a subject
+                    log(f"  boxes {[round(c) for c in a]} and {[round(c) for c in b]} sit inside one another: left as they are, splitting them would cut a subject in half"); continue
+                if over[0]: wid[k + 2] = nar[k]                           # it reaches past on ONE side only: it is the wide box that took the neighbour in, so it is cut back to that neighbour's edge and the smaller subject stays whole
+                else: wid[k] = nar[k + 2]
+                continue
+            ca, cb = (a[k] + a[k + 2]) / 2, (b[k] + b[k + 2]) / 2
+            lower, upper = (a, b) if ca <= cb else (b, a)
+            m = min(min(a[k + 2], b[k + 2]), max(max(a[k], b[k]), (ca + cb) / 2))
+            lower[k + 2], upper[k] = m, m
+    return [a if a is not None else list(b) for a, b in zip(out, boxes)]
+
+
+def pad_box(ok, others=(), pad=0.06):
+    """`ok` (0..1 of the photo) widened by `pad` on every side so a tight box does not shave off ears, hair or a bumper - but never more than half way to the next subject's box.
+    The pad is what puts a neighbour back into a box that was just separated from it, and the matting model takes everything in the crop as its subject. `others` are the OTHER boxes of the same photo, 0..1000."""
+    x1, y1, x2, y2 = ok
+    room = [(x2 - x1) * pad, (y2 - y1) * pad] * 2                        # left, top, right, bottom
+    for o in others:
+        v = _ordered(o)
+        if v is None: continue
+        ox1, oy1, ox2, oy2 = [c / 1000.0 for c in v]
+        if min(y2, oy2) > max(y1, oy1):                                  # they share rows, so left and right is where the two subjects really stand apart
+            if ox2 <= x1: room[0] = min(room[0], (x1 - ox2) / 2)
+            if ox1 >= x2: room[2] = min(room[2], (ox1 - x2) / 2)
+        if min(x2, ox2) > max(x1, ox1):
+            if oy2 <= y1: room[1] = min(room[1], (y1 - oy2) / 2)
+            if oy1 >= y2: room[3] = min(room[3], (oy1 - y2) / 2)
+    return max(0.0, x1 - room[0]), max(0.0, y1 - room[1]), min(1.0, x2 + room[2]), min(1.0, y2 + room[3])
+
+
+def crop(src, dst, box, pad=0.06, log=lambda m: None, others=()):
+    """Cut one subject out of the user's photo. `box` is [x1,y1,x2,y2] in 0-1000 as the vision model returns it, widened by `pad` (pad_box, which keeps the widening clear of `others`, the
+    photo's other subjects). An unusable box keeps the WHOLE photo as the asset: a wrong crop is worse than an uncropped one, and this path must never redraw a photographed subject."""
     pw, ph = size_of(src)
     ok = box_01(box)
     if ok is None: log(f"  the box {list(box)} is not a usable crop (out of range, reversed or far too small): the whole photo is used"); ok = (0.0, 0.0, 1.0, 1.0)
-    x1, y1, x2, y2 = ok
-    dx, dy = (x2 - x1) * pad, (y2 - y1) * pad
-    x1, y1, x2, y2 = max(0.0, x1 - dx), max(0.0, y1 - dy), min(1.0, x2 + dx), min(1.0, y2 + dy)
+    x1, y1, x2, y2 = pad_box(ok, others, pad)
     w, h = min(pw, max(32, int((x2 - x1) * pw))), min(ph, max(32, int((y2 - y1) * ph)))
     x, y = min(int(x1 * pw), pw - w), min(int(y1 * ph), ph - h)          # the rectangle is pushed back inside the photo: ffmpeg's crop filter fails the whole job on one that runs off the edge
     _sh(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"crop={w}:{h}:{x}:{y}", str(dst)])
     return [w, h]
+
+
+class MatteError(RuntimeError):
+    """Nothing could be cut out of this picture. Never fatal: the caller falls back to the generative clean edit that matting replaced."""
+
+
+MATTE_GREY = "0xBEBEBE"      # the plain light grey every asset prompt asks the model for, so a matted asset and a drawn one stand on the same background
+MATTE_TIMEOUT = 120          # the GPU lock is held while this runs (it is part of the picture stage): a wedged worker must give up rather than hold the box
+MIN_ALPHA = 0.01             # under 1% of the picture kept is not a subject: the model found nothing, and a near-empty asset would be copied into every shot
+
+
+def matte(cfg, src, dst, log=lambda m: None):
+    """Cut the subject out of `src` for real and stand it on a plain light grey canvas of the same size, its own pixels untouched. This replaces one generative "clean" edit, which REDRAWS the
+    subject: a small dark night photo has too little face detail to survive that, and a photographed woman came back as a visibly different one (measured 2026-11-28; the matte took 0.1 s on the CPU
+    and the face was unmistakably hers). rembg runs out of process ([matte] python), exactly as Chatterbox does, because onnxruntime has no business in the agent's venv.
+    Returns the seconds it took; raises MatteError when anything at all goes wrong, so that a failure costs the old behaviour and never the job."""
+    m = cfg.get("matte") or {}
+    py = os.path.expanduser(str(m.get("python") or ""))
+    if not py or not Path(py).is_file(): raise MatteError(f"no matting python at {py or '[matte] python is not set'}")
+    cut = dst.with_name(dst.stem + "_cut.png"); t0 = time.time()
+    try: r = subprocess.run([py, "-I", str(Path(__file__).with_name("matte_worker.py")), str(src), str(cut), str(m.get("model") or "u2net")],      # -I: the worker needs nothing from this folder, which holds a config.py and a video.py
+                            capture_output=True, text=True, timeout=float(m.get("timeout", MATTE_TIMEOUT)))
+    except (OSError, subprocess.SubprocessError) as ex: raise MatteError(str(ex)[:120]) from ex
+    if r.returncode != 0 or not cut.is_file(): raise MatteError(((r.stderr or r.stdout).strip().splitlines() or ["the worker wrote nothing"])[-1][:120])
+    try: alpha = float(json.loads(r.stdout.strip().splitlines()[-1])["alpha"])
+    except (ValueError, KeyError, IndexError): alpha = 1.0               # unreadable chatter but a picture on disk: trust the picture, the asset check looks at it anyway
+    if alpha < MIN_ALPHA: raise MatteError(f"the matte kept only {alpha * 100:.1f}% of the picture: no subject was found in it")
+    w, h = size_of(cut)                                                  # the CUT's size, not the source's: a phone photo's EXIF rotation is applied when it is read
+    _sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={MATTE_GREY}:s={w}x{h}", "-i", str(cut), "-filter_complex", "[0][1]overlay=0:0,format=rgb24", "-frames:v", "1", str(dst)])
+    log(f"  matted {src.name} ({alpha * 100:.0f}% of it kept) in {time.time() - t0:.1f}s")      # flat on grey, no alpha left: every stage downstream (upload, ffmpeg sheets, the edit model) sees an ordinary picture
+    return time.time() - t0
 
 
 def plate_for(src, dst, framing):
@@ -361,12 +454,17 @@ def _boxes(cfg, photo, names, log):
     except Exception as e:                                               # noqa: BLE001
         log(f"  could not find the subjects in photo {photo.name} ({str(e)[:80]}): the whole photo is used"); return []
     boxes.sort(key=lambda b: min(b["box"][0], b["box"][2]))              # by the LEFT edge whichever corner the model put first: a reversed box sorted by its right edge put the wrong subject on the wrong character
+    was = [[round(c) for c in b["box"]] for b in boxes]
+    for b, nb in zip(boxes, separate([b["box"] for b in boxes], log)): b["box"] = nb
+    now = [[round(c) for c in b["box"]] for b in boxes]
+    log(f"  photo {photo.name}: {len(boxes)} box(es) {was}" + (f" -> {now}" if now != was else " (none overlapped)"))
     return boxes
 
 
 def _crops(job, cfg, spec, d):
-    """Every photographed character cut out of their photo. No GPU and no drawing: a redraw of a photographed person invented a different face every time."""
-    photos = job.reference_paths(); out = {}; byphoto = {}
+    """Every photographed character cut out of their photo, one subject per crop. No GPU and no drawing: a redraw of a photographed person invented a different face every time.
+    Returns (the picture each character got, the ids that really were CROPPED) - a crop is matted afterwards, an uncropped whole photo is not (it may hold more than one subject)."""
+    photos = job.reference_paths(); out = {}; cropped = set(); byphoto = {}
     for a in spec["characters"]:
         k = a.get("photo")
         if not k or not 1 <= k <= len(photos): continue
@@ -377,13 +475,14 @@ def _crops(job, cfg, spec, d):
             p = d / f"char_{a['id']}.png"; i = int(a.get("person", 1)) - 1
             try:
                 if 0 <= i < len(boxes):
-                    px = crop(photos[k - 1], p, boxes[i]["box"], log=job.log); job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px), never redrawn")
+                    px = crop(photos[k - 1], p, boxes[i]["box"], log=job.log, others=[b["box"] for n, b in enumerate(boxes) if n != i])      # the other subjects of this photo: the pad stops short of them
+                    cropped.add(a["id"]); job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px), never redrawn")
                 else:
                     p = photos[k - 1]; job.log(f"  asset {a['name']}: photo {k} used whole (no box for subject {i + 1} of it)")
             except (subprocess.CalledProcessError, OSError, ValueError) as ex:      # ffmpeg said no: the photo itself is still a perfectly good asset, and the job goes on
                 p = photos[k - 1]; job.log(f"  asset {a['name']}: the crop of photo {k} failed ({str(ex)[:80]}); the whole photo is used")
             out[a["id"]] = p
-    return out
+    return out, cropped
 
 
 def draw(job, cfg, caps, source, plate_size):
@@ -397,7 +496,7 @@ def draw(job, cfg, caps, source, plate_size):
     tries = max(1, int(e.get("asset_candidates", 3)))               # a drawn asset is the reference EVERY shot copies: one weak draw (a character without their robes or glasses) was built on seven times before anything looked at it
     report = {"assets": []}                                              # the asset checks are kept beside the keyframe rows; result.json reads the numbered keys only
     progress.update(pictures_done=0, pictures_total=n)                   # the assets take minutes before the first keyframe: the live status says 0/N instead of "waiting" all that time
-    paths = _crops(job, cfg, spec, d)                                    # 1 the photographed characters: ffmpeg only
+    paths, cropped = _crops(job, cfg, spec, d)                           # 1 the photographed characters: ffmpeg only
 
     drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
     for a in [x for x in spec["characters"] if x["id"] in drawn]:
@@ -426,22 +525,36 @@ def draw(job, cfg, caps, source, plate_size):
         except (comfy.ComfyError, OSError) as ex:
             job.log(f"  plate {pl['name']}: could not be drawn ({str(ex)[:80]}); its shots name the place in words instead")
 
-    for a in spec["characters"]:                                         # 3 all the Qwen-Image-Edit work: the one edit of each crop, then the keyframes
+    for a in spec["characters"]:                                         # 3 the matte of each crop, then all the Qwen-Image-Edit work: what the request adds, then the keyframes
         if a["id"] not in paths or a["id"] in drawn: continue
-        add = (a.get("add") or "").strip(" .")
+        add = (a.get("add") or "").strip(" ."); matted = False
+        if a["id"] in cropped:                                           # a CROPPED subject is MATTED, never generatively cleaned: the clean edit redraws it, and a small dark photo came back as a different person
+            mp = d / f"char_{a['id']}_matte.png"
+            try: s = matte(cfg, paths[a["id"]], mp, job.log)
+            except Exception as ex:                                      # noqa: BLE001  whatever went wrong (the venv, the model, ffmpeg, an odd answer), the generative clean still works and the job goes on - exactly as the checks here swallow their own failures
+                job.log(f"  asset {a['name']}: matting failed ({str(ex)[:100]}); the background is cleaned by the model instead")
+            else:
+                paths[a["id"]] = mp; matted = True
+                job.log(f"  asset {a['name']}: matted in {s:.1f}s, pixels untouched" + (f"; one edit follows for what the request adds ({add})" if add else ""))
+                if not add:                                              # nothing to add, so the matte IS the asset: checked like every other asset, but never made again - rembg is deterministic and the generative clean is what this replaces
+                    bad = check_asset(cfg, mp.read_bytes(), a["name"])
+                    report["assets"].append({"asset": a["name"], "kind": "matte", "attempt": 1, "ok": not bad, "problems": bad, "kept": True})
+                    if bad: job.log(f"  asset {a['name']}: the matte is kept anyway with " + "; ".join(bad)[:150])      # the alternative is the redraw this replaced; a messy matte means the crop held two subjects
+                    continue
         try:
             cw, ch = fit_size(*size_of(paths[a["id"]]), int(e["width"]) * int(e["height"]))      # the CROP's own aspect at the edit model's pixel count (~1 MP): the keyframe size squashed a standing subject into a landscape frame, and a drawn asset (portrait) and a cleaned one then looked nothing alike
             raw = comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")
         except (comfy.ComfyError, OSError, subprocess.CalledProcessError) as ex:
-            job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the plain crop is used"); continue
+            job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the picture it already has is used"); continue      # the matte, or the plain crop when there is none
         best = None
-        for k in range(tries):                                           # the crop itself is never redrawn - a redraw invents a different face - but its ONE edit may be done again: it is an edit of the same crop, not a new subject
+        did = "what the request adds, put on" if matted else "background cleaned"      # on a matted asset there is no background left to clean: this edit is only the addition
+        for k in range(tries):                                           # the subject itself is never redrawn - a redraw invents a different face - but this ONE edit may be done again: it is an edit of the same picture, not a new subject
             try: png, s = comfy.edit_image(base, e, with_policy(clean_prompt(add), clause), [raw], _seed(job, "clean", a["id"], *([k] if k else [])), cw, ch, c["timeout"]); render += s
             except (comfy.ComfyError, OSError) as ex:
-                job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]})" + ("" if best else "; the plain crop is used")); break
-            bad = check_asset(cfg, png, a["name"])                       # no words: cropping is exact, so only "one subject on a plain background" is asked of it
+                job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]})" + ("" if best else "; the picture it already has is used")); break
+            bad = check_asset(cfg, png, a["name"])                       # no words: the subject is the user's own, so only "one subject on a plain background" is asked of it
             report["assets"].append({"asset": a["name"], "kind": "clean", "attempt": k + 1, "ok": not bad, "problems": bad})
-            job.log(f"  asset {a['name']}: background cleaned in {s:.1f}s" + (f" (edit {k + 1})" if k else "") + (f", plus what the request adds ({add})" if add else "")
+            job.log(f"  asset {a['name']}: {did} in {s:.1f}s" + (f" (edit {k + 1})" if k else "") + (f" ({add})" if add else "")
                     + ("" if not bad else ": " + "; ".join(bad)[:150] + (", edited again" if k + 1 < tries else "")))
             if best is None or cost(bad) < cost(best[1]): best = (png, bad, k + 1)
             if not bad: break

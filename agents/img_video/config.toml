@@ -64,12 +64,19 @@ height = 744                                # a black glove on a black sleeve is
 candidates = 5                              # candidates per keyframe; the first one the checker passes is kept, otherwise the one with the fewest problems. Each costs about one 4-step edit
 asset_candidates = 3                        # draws of a character that has no photo, until the checker passes one: the asset is the reference every shot copies, and one weak draw
                                             # (a character without the robes and glasses its own description named) was built on by all seven shots of a run before anything looked at it.
-                                            # The same count limits the re-edits of a cropped asset's one clean edit. A crop itself is NEVER redrawn.
+                                            # The same count limits the re-edits of the one edit that puts an addition on a photographed subject ([matte]). The subject itself is NEVER redrawn.
 asset_width = 480                           # a character drawn alone: full body, so taller than wide; it is only a reference, never a frame of the film
 asset_height = 640
 
 [tts]
 python = "~/RoyVa/runtime/tts/cb/bin/python"   # venv with Chatterbox; runs on this machine's CPU
+
+[matte]
+# How a PHOTOGRAPHED subject's crop is put on a plain background. It used to be one generative "clean" edit, and that edit REDRAWS the subject: a small dark night photo has too little face
+# detail to survive it and the owner's wife came back as a visibly different woman. Real matting cuts her out and moves no pixel of her (measured 2026-11-28: 0.1 s on this CPU, the face
+# unmistakably hers). Out of process like Chatterbox, because onnxruntime has no business in the agent's own venv.
+python = "~/RoyVa/runtime/matte/bin/python"   # venv with rembg + onnxruntime; CPU only, so it costs the 3090 nothing
+model = "u2net"                               # the model that was measured; already cached under ~/.rembg, so no job ever stops to download one
 
 [wan]
 # Wan 2.2 14B image-to-video on the ComfyUI box: the locked INT8 stack. The names are explicit here on purpose: a silent fall-back to FP8 once cost a day of misleading numbers.
