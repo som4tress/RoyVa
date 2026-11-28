@@ -1,61 +1,12 @@
-"""Picture check: does the rendered picture match what it was meant to show? Two steps, because asking "does it match?" directly makes the model agree too easily:
-1. describe the picture factually without knowing the intent (objects, colors, positions, which way figures face); 2. compare that description with the intent, strictly.
-On a mismatch the description is rewritten to state the failing details explicitly, and the picture is drawn again (see pipeline.images). Runs on the local model only."""
+"""Picture check: one narrow question about a picture that carries reference images (the only ones where the reference's own background leaks or a subject is swapped for a second figure).
+A picture that fails is drawn again with a new seed and the same words (see pipeline.images). Runs on the local vision model only."""
 import json
 
 from . import llm
 
 
-def check(c, png, prompt, caption):
-    """(ok, problems)."""
-    desc = llm.ask_about_image(c, png, "Describe this picture factually and in detail without interpreting it: every object, its color, its position (left/right/center, foreground/background), "
-                               "any text or lettering you can read (and whether it is garbled), and for every person or animal which way it faces (toward the viewer, away from the viewer, left, right) "
-                               "and whether we see its face or its back. Plain text.", max_tokens=500)
-    o = llm.ask_json(c, "You compare an intended picture with a factual description of the picture that was actually drawn.",
-        f"The picture was supposed to show: {prompt}\nIt must illustrate this statement: {caption}\n\nFactual description of the actual picture:\n{desc}\n\n"
-        "Compare point by point (objects, colors, directions, who faces what, positions, garbled or unwanted text). Be strict: a wrong direction, wrong color or missing object is a problem. "
-        "Return JSON: {\"matches\": true or false, \"problems\": [short, specific mismatches; empty if none]}", temperature=0.1,
-        check=lambda o: None if isinstance(o.get("matches"), bool) and isinstance(o.get("problems", []), list) else "need matches (boolean) and problems (list)")
-    problems = [str(x)[:200] for x in o.get("problems", [])][:5]
-    return (bool(o["matches"]) and not problems), problems
-
-
-def fix_prompt(c, prompt, caption, problems):
-    """The same picture idea, rewritten so the details that came out wrong are stated explicitly."""
-    o = llm.ask_json(c, "You rewrite a picture description so an image model draws it correctly.",
-        f"Picture description: {prompt}\nIt must illustrate: {caption}\nWhen it was drawn, these things were wrong: " + "; ".join(problems) + "\n\n"
-        "Rewrite the description so that each wrong thing is stated explicitly and unambiguously (exact colors, positions, which way figures face, direction of lines), keeping the same idea; "
-        "under 80 words, English. Return JSON: {\"image_prompt\": \"...\"}", temperature=0.4, check=lambda o: None if isinstance(o.get("image_prompt"), str) and len(o["image_prompt"]) > 20 else "need image_prompt")
-    return o["image_prompt"].strip()
-
-
 PICTURE_ASK = ('Look at this picture and answer about it only.\nExpected place: {place}.\n{subjects}'
                'Return JSON {{"place_ok": true or false (false when the background is a plain studio backdrop, a blank wall, or an interior that does not fit the expected place; true when it fits), {counts}}}.')
-
-
-SIZE_ASK = ('Locate {part} in this picture. Return JSON {{"boxes": [{{"name": str, "box": [x1, y1, x2, y2]}}]}} with one box per item, each around only that item, '
-            'in coordinates from 0 to 1000 (left, top, right, bottom).')
-SIZE_PARTS = {"person": "the FACE (forehead to chin) of every person", "animal": "the HEAD of every animal", "object": "the WHOLE of every {name}"}
-
-
-def check_size(c, png, subjects, floors):
-    """The subjects (reference-photo kinds) that are too small in the picture to keep their identity: [{"kind", "name", "pct", "floor"}], pct = the width of the identifying part as a percentage of the frame width.
-    person: the largest face must reach the floor and the second at least 70% of it; animal: its head; object: the whole thing. One question per kind to the local vision model; an answer that cannot be read passes."""
-    out, done = [], set()
-    for sub in subjects or []:
-        kind = sub.get("kind")
-        if kind not in SIZE_PARTS or (kind != "object" and kind in done): continue
-        done.add(kind) if kind != "object" else None
-        part = SIZE_PARTS[kind].format(name=sub.get("name") or "object")
-        try: o = json.loads(llm.ask_about_image(c, png, SIZE_ASK.format(part=part), max_tokens=250, json_mode=True))
-        except Exception: continue                                                  # noqa: BLE001  (a check that cannot run never fails a picture)
-        if not isinstance(o, dict) or not isinstance(o.get("boxes"), list): continue
-        ws = sorted((((b["box"][2] - b["box"][0]) / 10.0) for b in o["boxes"] if isinstance(b, dict) and isinstance(b.get("box"), list) and len(b["box"]) == 4 and all(isinstance(v, (int, float)) for v in b["box"])), reverse=True)
-        if not ws: continue
-        floor = float(floors.get(kind, 0))
-        small = ws[0] < floor or (kind == "person" and len(ws) > 1 and ws[1] < 0.7 * floor)
-        if small: out.append({"kind": kind, "name": sub.get("name") or kind, "pct": ws[0], "floor": floor})
-    return out
 
 
 POSE_ASK = (' Also add to the JSON "pose_ok": true when every subject is in the pose this description gives, false when someone sits, lies or stands still although the description has them moving.'

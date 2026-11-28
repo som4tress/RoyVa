@@ -1,5 +1,6 @@
 """Animation stages for a finished image set: storyboard (local LLM) -> voice (CPU) || clips (3090) -> video (ffmpeg). Everything lands in <job>/video/.
 Nothing here is specific to a topic: the pictures, captions and the model decide the content; capabilities.json and config.toml decide the numbers."""
+import copy
 import math
 import json
 import os
@@ -11,41 +12,23 @@ from pathlib import Path
 from . import config, guard, music, voices, wan
 
 
-CHAIN_VALUES = ("off", "auto", "svi", "frame")
-MAX_TAKE = 8          # most shots chained into one take: measured without decay over 8 SVI clips (12 not measured yet)
-
-
-def chain_setting(cfg):
-    """[director] chain: "off" (default: every shot is its own picture and clip, joined by crossfades, as before), or how shots the director marks as continuing are chained into one take: "auto" (SVI when the box has it, else
-    last-frame chaining), "svi" or "frame". When on, the clips also use the [takes] clip size, steps and LoRAs, and no clip is slowed down (lines get the voice speed-up only)."""
-    m = (cfg.get("director") or {}).get("chain") or "off"
-    if m not in CHAIN_VALUES: raise ValueError(f"[director] chain must be one of {', '.join(CHAIN_VALUES)}, not {m!r}")
-    return m
-
-
-def chained(cfg): return chain_setting(cfg) != "off"
-
-
 def take_quality(cfg):
-    """[director] take_quality (default on): what chaining brought, without the chaining. The writer asks for natural real-time pace with everyone kept in frame, the first picture of every take (every shot when nothing
-    is chained) shows each photographed subject's face, the clips use the [takes] size/steps/LoRAs/pace, and no clip is slowed down (lines get the voice speed-up only). Always on when chain is on."""
-    return chained(cfg) or bool((cfg.get("director") or {}).get("take_quality", True))
-
-
-def take_groups(flags):
-    """[[shot numbers]] (1-based): a shot whose flag is set continues the take before it, up to MAX_TAKE shots per take."""
-    groups = []
-    for i, f in enumerate(flags, 1):
-        if f and groups and len(groups[-1]) < MAX_TAKE: groups[-1].append(i)
-        else: groups.append([i])
-    return groups
+    """[director] take_quality (default on): the writer asks for natural real-time pace with everyone kept in frame, the first picture of every shot shows each photographed subject's face,
+    the clips use the [takes] size/steps/LoRAs/pace, and no clip is slowed down (lines get the voice speed-up only)."""
+    return bool((cfg.get("director") or {}).get("take_quality", True))
 
 
 def wan_settings(cfg, caps, aspect, size):
-    """(config, clip size) for the director's clips: its own [wan] values, or with chaining on the [takes] ones (832x480, 4 steps, the 1022 LoRAs, the high-noise strength)."""
+    """(config for wan.animate, clip size): the [takes] section's size, steps, speed LoRAs and high-noise LoRA strength when it has them, else the director path's own [wan] values.
+    The config is copied: the clip settings must not leak into the picture stages' cfg."""
     if not take_quality(cfg): return cfg, tuple(size)
-    from . import takes
-    return takes.wan_cfg(cfg, caps, aspect)
+    c = copy.deepcopy(cfg); t = cfg.get("takes") or {}
+    if t.get("wan_steps"): c["wan"]["steps"] = int(t["wan_steps"])
+    for k in ("lora_hi", "lora_lo", "max_batch_clips"):
+        if t.get(k): c["wan"][k] = t[k]
+    if t.get("hi_lora_strength"): c["wan"]["lora_hi_strength"] = float(t["hi_lora_strength"])
+    size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
+    return c, size
 
 
 def vdir(job):
@@ -91,9 +74,9 @@ def fit_size(path, max_bytes, audio_bps=160_000):
 
 
 def narration_budget(caps, genders=None, tempo_only=False):
-    """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate. The rate is the default voice's unless
-    tempo_only: the clip is chained to the next and is never slowed: only the voice's speed-up (max_tempo) gives room.
-    `genders` names reference voices with a measured rate (capabilities tts_chars_per_second_voices): then the slowest of them sets it (the reference voices are slower than the default one)."""
+    """Characters one narration line may have: the clip may be slowed by max_slow to fit a longer line, minus the lead-in and tail padding, times the measured speaking rate.
+    `genders` names reference voices with a measured rate (capabilities tts_chars_per_second_voices): then the slowest of them sets it (the reference voices are slower than the default one).
+    tempo_only: take quality never slows a clip down, so only the voice's speed-up (max_tempo) gives room."""
     v, p = caps["video"], caps["padding"]; rate = config.cap(caps, "tts_chars_per_second")
     known = [config.cap(caps, "tts_chars_per_second_voices", g) for g in (genders or []) if g in (caps.get("tts_chars_per_second_voices") or {})]
     if known: rate = min(known)
@@ -120,7 +103,7 @@ def storyboard(job, cfg, caps):
         else: job.log("  music: no song and no track of the library fits the mood; the video has no music")
     job.write("video/storyboard.json", {"title": res["title"], "narrated": narrated, "narration_char_budget": narration_budget(caps, [x["gender"] for x in nars], tempo_only=take_quality(cfg)), "clip_seconds": round(clip_seconds(caps), 2), "wan": sz["wan"], "out": sz["out"],
         **({"narrators": nars} if nars else {}), **({"music": track} if track else {}),
-        "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s), **({"continues": True} if s.get("continues") else {})} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
+        "shots": [{"i": i, "image": im["path"], "topic": im["topic"], "motion": s["motion"], "narration": s.get("narration", ""), **own_voice(s)} for i, (im, s) in enumerate(zip(res["images"], dr["shots"]), 1)]})
 
 
 def voice(job, cfg, caps):
@@ -135,29 +118,15 @@ def clips(job, cfg, caps):
 
 
 def _clips(job, cfg, caps):
+    """Every shot is animated as its own clip, all of them in one batch. With take quality on, the clips use the [takes] size/steps/LoRAs and video/takes.json records the shots as singleton takes
+    (skip=0: no clip replays another's end), which is what the assembly reads."""
     sb = job.read("video/storyboard.json"); d = vdir(job)
-    if take_quality(cfg): return _chained_clips(job, cfg, caps, sb, d)          # with nothing chained: every shot a single clip, all in one batch, at the take settings
-    T = wan.animate(cfg, caps, [{"i": s["i"], "image": s["image"], "motion": s["motion"]} for s in sb["shots"]], tuple(sb["wan"]), job.id[-14:].replace("-", ""), lambda i: d / f"clip{i}.mp4", job.log)
-    job.write("video/clips_timing.json", T); job.log("  clips: " + ", ".join(f"{k} {v}s" for k, v in T.items()))
-
-
-def _chained_clips(job, cfg, caps, sb, d):
-    """Shots that continue the one before form a take: its clips are chained from the take's first picture (SVI, else last-frame), so the take has no cut. A take of one shot is a plain clip, all of them in one batch.
-    Writes clip{i}.mp4 for every shot and video/takes.json ({"groups", "skip"}: the frames at the start of a chained clip that replay the previous clip's end)."""
-    from . import takes
-    by = {s["i"]: s for s in sb["shots"]}; groups = take_groups([bool(s.get("continues")) and chained(cfg) for s in sb["shots"]]); aspect = job.state["request"]["aspect"]
-    c2, size = wan_settings(cfg, caps, aspect, sb["wan"]); tag = job.id[-12:].replace("-", ""); T = {}; skip = 0
-    singles = [g[0] for g in groups if len(g) == 1]; multi = [g for g in groups if len(g) > 1]
-    job.log(f"  takes: {len(groups)} ({len(multi)} chained: " + ", ".join(f"shots {g[0]}-{g[-1]}" for g in multi) + ")" if multi else f"  takes: {len(groups)}, none chained")
-    if singles: T = wan.animate(c2, caps, [{"i": i, "image": by[i]["image"], "motion": by[i]["motion"]} for i in singles], size, tag, lambda i: d / f"clip{i}.mp4", job.log)
-    if multi:
-        cd = d / "chain"; cd.mkdir(exist_ok=True)
-        plan = {"takes": [{"segments": len(g)} for g in multi], "motions": [by[i]["motion"] for g in multi for i in g]}
-        out = takes.chain(cfg, caps, plan, {t: Path(by[g[0]]["image"]) for t, g in enumerate(multi)}, cd, job.log, tag=tag, aspect=aspect, mode=chain_setting(cfg))
-        skip = out.skip
-        for t, g in enumerate(multi):
-            for k, i in enumerate(g): shutil.copyfile(out[t][k], d / f"clip{i}.mp4")
-    job.write("video/takes.json", {"groups": groups, "skip": skip}); job.write("video/clips_timing.json", T)
+    if not take_quality(cfg):
+        T = wan.animate(cfg, caps, [{"i": s["i"], "image": s["image"], "motion": s["motion"]} for s in sb["shots"]], tuple(sb["wan"]), job.id[-14:].replace("-", ""), lambda i: d / f"clip{i}.mp4", job.log)
+        job.write("video/clips_timing.json", T); job.log("  clips: " + ", ".join(f"{k} {v}s" for k, v in T.items())); return
+    c2, size = wan_settings(cfg, caps, job.state["request"]["aspect"], sb["wan"])
+    T = wan.animate(c2, caps, [{"i": s["i"], "image": s["image"], "motion": s["motion"]} for s in sb["shots"]], size, job.id[-12:].replace("-", ""), lambda i: d / f"clip{i}.mp4", job.log)
+    job.write("video/takes.json", {"groups": [[s["i"]] for s in sb["shots"]], "skip": 0}); job.write("video/clips_timing.json", T)
 
 
 def _dur(f): return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)]).decode().strip())
@@ -261,7 +230,7 @@ def _smooth(src, dst, caps, ow, oh):
 
 
 def _assemble_takes(job, cfg, caps, sb, d):
-    """The video when chaining is on: each take is one continuous piece (chained clips faded across their overlap), takes are joined by the usual crossfade, nothing is slowed down; each line starts at its shot's start
+    """The video with take quality on: the takes (one shot each) are joined by the usual crossfade, nothing is slowed down; each line starts at its shot's start
     plus the lead-in (never before the previous line ended) and is sped up at most max_tempo; then the music."""
     v, pad = caps["video"], caps["padding"]; ow, oh = sb["out"]; tk = job.read("video/takes.json"); groups, skip = tk["groups"], int(tk.get("skip") or 0)
     narrated = sb.get("narrated", True); xf = pad["crossfade_seconds"]; segs, shot_durs = [], []

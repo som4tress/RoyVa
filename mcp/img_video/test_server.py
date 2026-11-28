@@ -282,47 +282,43 @@ class T(unittest.TestCase):
 
 
 class RunnerEngine(unittest.TestCase):
-    """Videos made from Telegram use the seamless `take` path by default; pictures and the old director path (engine=director) are unchanged."""
+    """Every request, pictures or video, goes to the one director path (`run`); a video adds --video."""
     def runner(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("img_runner_under_test", Path(__file__).with_name("runner.py")); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp()); self.old = {k: os.environ.pop(k, None) for k in ("ROYVA_IMGVIDEO_CMD", "ROYVA_IMGVIDEO_ENGINE")}
-        os.environ["ROYVA_IMGVIDEO_ENGINE_FLAG"] = str(self.tmp / "no_engine_flag"); os.environ["ROYVA_OUTBOX_DIR"] = str(self.tmp / "outbox")
+        self.tmp = Path(tempfile.mkdtemp()); self.old = {k: os.environ.pop(k, None) for k in ("ROYVA_IMGVIDEO_CMD",)}
+        os.environ["ROYVA_OUTBOX_DIR"] = str(self.tmp / "outbox")
 
     def tearDown(self):
         for k, v in self.old.items():
             if v is not None: os.environ[k] = v
-        os.environ.pop("ROYVA_IMGVIDEO_ENGINE_FLAG", None); os.environ.pop("ROYVA_OUTBOX_DIR", None); os.environ.pop("ROYVA_IMGVIDEO_ENGINE", None)
+        os.environ.pop("ROYVA_OUTBOX_DIR", None)
 
-    def test_a_video_uses_take_by_default_with_its_length_aspect_and_photos(self):
-        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "take"      # photos alone now route to the director; the take path with photos is still reachable by setting the engine
-        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "a couple in Paris", "aspect": "16:9", "seconds": 40, "references": ["/p/a.jpg", "/p/b.jpg"]}); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
-        self.assertEqual(cmd[:4], ["/usr/bin/python3", "-m", "img_video", "take"]); self.assertEqual(cmd[4], "a couple in Paris"); self.assertIn("--json", cmd); self.assertEqual(cmd[cmd.index("--seconds") + 1], "40")
-        self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9"); self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "--reference"], ["/p/a.jpg", "/p/b.jpg"]); self.assertNotIn("--video", cmd)
+    def test_a_video_uses_run_with_its_length_aspect_and_photos(self):
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "a couple in Paris", "aspect": "16:9", "seconds": 40, "references": ["/p/a.jpg", "/p/b.jpg"]})
+        self.assertEqual(cmd[:4], ["/usr/bin/python3", "-m", "img_video", "run"]); self.assertEqual(cmd[4], "a couple in Paris"); self.assertIn("--json", cmd); self.assertEqual(cmd[cmd.index("--seconds") + 1], "40")
+        self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9"); self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "--reference"], ["/p/a.jpg", "/p/b.jpg"]); self.assertIn("--video", cmd)
 
-    def test_a_video_without_a_stated_aspect_or_length_passes_neither_length_nor_a_square(self):
-        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "x"}); self.assertNotIn("--seconds", cmd); self.assertEqual(cmd[cmd.index("--aspect") + 1], "16:9")
+    def test_a_video_without_a_stated_length_passes_none(self):
+        cmd = self.runner().agent_cmd({"job": "j", "kind": "video", "query": "x"}); self.assertNotIn("--seconds", cmd); self.assertIn("--video", cmd)
 
-    def test_facts_the_chat_model_found_reach_take_as_a_file(self):
+    def test_facts_the_chat_model_found_reach_the_agent_as_a_file(self):
         r = self.runner(); cmd = r.agent_cmd({"job": "jf", "kind": "video", "query": "x", "research_text": "Fact."}); f = Path(cmd[cmd.index("--research-file") + 1]); self.assertEqual(f.read_text(), "Fact.")
 
     def test_pictures_still_use_the_director_run_command(self):
         cmd = self.runner().agent_cmd({"job": "j", "kind": "set", "query": "6 pictures", "aspect": "1:1", "count": 6}); self.assertEqual(cmd[3], "run"); self.assertNotIn("take", cmd); self.assertEqual(cmd[cmd.index("--count") + 1], "6")
 
-    def test_engine_director_gives_exactly_the_old_video_command_by_env_or_flag_file(self):
+    def test_a_video_is_exactly_the_director_command(self):
         spec = {"job": "j", "kind": "video", "query": "q", "aspect": "9:16", "seconds": 30}
-        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "director"; a = self.runner().agent_cmd(spec); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
-        self.assertEqual(a, ["/usr/bin/python3", "-m", "img_video", "run", "q", "--aspect", "9:16", "--json", "--video", "--seconds", "30"])
-        (self.tmp / "no_engine_flag").write_text("director\n"); self.assertEqual(self.runner().agent_cmd(spec), a)
+        self.assertEqual(self.runner().agent_cmd(spec), ["/usr/bin/python3", "-m", "img_video", "run", "q", "--aspect", "9:16", "--json", "--video", "--seconds", "30"])
 
-    def test_a_video_request_with_photos_goes_to_the_director_unless_the_engine_is_set(self):
+    def test_a_video_request_with_photos_goes_to_the_same_path(self):
         spec = {"job": "j", "kind": "video", "query": "q", "references": ["/p/a.jpg"]}; r = self.runner()
-        self.assertEqual(r.agent_cmd(spec)[3], "run"); self.assertIn("--reference", r.agent_cmd(spec)); self.assertEqual(r.agent_cmd({**spec, "references": []})[3], "take")
-        os.environ["ROYVA_IMGVIDEO_ENGINE"] = "take"; self.assertEqual(r.agent_cmd(spec)[3], "take"); os.environ.pop("ROYVA_IMGVIDEO_ENGINE")
+        self.assertEqual(r.agent_cmd(spec)[3], "run"); self.assertIn("--reference", r.agent_cmd(spec)); self.assertEqual(r.agent_cmd({**spec, "references": []})[3], "run")
 
-    def test_take_reports_its_video_as_a_path_and_the_wrapper_turns_it_into_the_usual_result(self):
+    def test_a_video_reported_as_a_bare_path_still_becomes_the_usual_result(self):
         r = self.runner(); v = self.tmp / "v.mp4"; v.write_bytes(bytes(100)); r.VIDEO_DIR = self.tmp / "videos"
         out = json.dumps({"ok": True, "job": "j9", "video": str(v), "path": str(v), "seconds": 28.7, "mb": 12.0, "takes": 1, "clips": 6, "narrated": False})
         r.run_agent = lambda spec: (out, "", "ok"); res = r.produce({"job": "j9", "kind": "video", "query": "q"})

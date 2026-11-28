@@ -1,4 +1,4 @@
-"""A song made per video by the ACE-Step service on this machine (scripts/local/acestep-rocm): the agent's client, the fallback to the local library, the box-side service's request rules, and the planner's lyrics field.
+"""A song made per video by the ACE-Step service on this machine (scripts/local/acestep-rocm): the agent's client, the fallback to the local library, and the box-side service's request rules.
 The service is the owner's working `song` / `library` code behind a small HTTP door: one request at a time, refused when the GPU has no room, the model freed after every song."""
 import copy
 import importlib.util
@@ -10,8 +10,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from img_video import music, songgen, takes
-from test_director_cast import CAPS, CFG
+from img_video import music, songgen
+from test_director_cast import CFG
 
 SERVICE = Path(__file__).resolve().parents[3] / "scripts" / "local" / "acestep-rocm" / "service.py"
 
@@ -71,45 +71,13 @@ class Make(unittest.TestCase):
 
     def test_when_the_service_fails_the_library_track_is_used_and_the_log_says_so(self):
         logs = []
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(music.songgen, "generate", side_effect=songgen.SongError("the GPU is busy")), mock.patch.object(takes, "pick_music", return_value={"id": "calm_ambient", "path": "/x/a.wav"}):
-            t = music.make(cfg_with(generate=True), "calm", "", 30, Path(d), logs.append, fallback=lambda mood: takes.pick_music(CFG, mood))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(music.songgen, "generate", side_effect=songgen.SongError("the GPU is busy")):
+            t = music.make(cfg_with(generate=True), "calm", "", 30, Path(d), logs.append, fallback=lambda mood: {"id": "calm_ambient", "path": "/x/a.wav"})
         self.assertEqual(t["id"], "calm_ambient"); self.assertTrue(any("library" in m and "busy" in m for m in logs))
 
     def test_generation_switched_off_or_no_mood_never_calls_the_service(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(music.songgen, "generate") as g:
             self.assertIsNone(music.make(cfg_with(generate=True), None, "", 30, Path(d), lambda m: None)); music.make(cfg_with(generate=False), "calm", "", 30, Path(d), lambda m: None, fallback=lambda m: None); g.assert_not_called()
-
-
-class Placement(unittest.TestCase):
-    def test_the_song_is_made_at_the_start_of_the_locked_block_before_any_picture_or_clip(self):
-        src = Path(takes.__file__).read_text(); i = src.index("with guard.gpu_lock(log=log):"); j = src.index("music.make(", i); k = src.index("comfy.generate_image(", i)
-        self.assertLess(j, k); self.assertIn("not pictures_only", src[i:j + 200])
-
-    def test_the_final_mix_uses_the_track_made_earlier_and_does_not_make_a_second_one(self):
-        src = Path(takes.__file__).read_text(); self.assertEqual(src.count("music.make("), 1)
-
-
-class Planner(unittest.TestCase):
-    def norm(self, **kw): return takes.normalize({"takes": [{"picture": "a", "segments": 2}], "motions": ["m1", "m2"], **kw}, 10, CAPS, False)
-
-    def test_lyrics_are_kept_cleaned_and_capped_when_the_video_has_no_narration(self):
-        p = self.norm(music="pop", lyrics="[Verse 1]\n" + "la " * 600, narrated=False); self.assertTrue(p["lyrics"].startswith("[Verse 1]")); self.assertLessEqual(len(p["lyrics"]), 1200)
-
-    def test_no_lyrics_or_anything_that_is_not_text_or_narration_present_means_instrumental(self):
-        for bad in (None, 5, ["a"], "", "   "): self.assertEqual(self.norm(music="pop", lyrics=bad)["lyrics"], "")
-        self.assertEqual(self.norm(music="pop", lyrics="[Chorus]\nhey", narrated=True, narrators=[{"id": "a", "label": "a", "gender": "male"}], lines=[{"speaker": "a", "emotion": "calm", "text": "hi"}] * 2)["lyrics"], "")
-
-    def test_the_lyrics_follow_the_structure_of_the_song_the_owner_loved(self):
-        low = takes.PLAN_ASK.lower()
-        for w in ("[verse 1]", "[chorus]", "[verse 2]", "four short", "repeats", "ends on the"): self.assertIn(w, low)
-
-    def test_the_music_style_is_asked_for_as_genre_instruments_and_tempo_with_a_catchy_chorus_when_sung(self):
-        low = takes.PLAN_ASK.lower()
-        for w in ("genre", "instruments", "tempo", "catchy chorus"): self.assertIn(w, low)
-
-    def test_the_planner_is_asked_for_lyrics_only_when_a_sung_song_is_requested_in_neutral_words(self):
-        low = takes.PLAN_ASK.lower(); self.assertIn("lyrics", low); self.assertIn("sung", low)
-        for w in ("paris", "dog", "harry", "hogwarts", "indian", "news"): self.assertNotIn(w, low)
 
 
 class ServiceRules(unittest.TestCase):

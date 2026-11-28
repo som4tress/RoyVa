@@ -31,7 +31,7 @@ def pose_answer(pose_ok): return json.dumps({"place_ok": True, "counts": {"Leo":
 
 
 class Pose(unittest.TestCase):
-    """takes.py also asks whether everyone is in the pose the picture text gives (SVI anchors every clip to this picture: a dog drawn sitting glides along sitting). Only when the caller passes "pose": the director path's question is unchanged."""
+    """The check also asks whether everyone is in the pose the picture text gives (the clip is anchored to this picture: a dog drawn sitting glides along sitting). Only when the caller passes "pose"."""
     def test_without_a_pose_the_question_is_exactly_the_old_one(self):
         _, look = check(answer()); self.assertNotIn("pose", look.call_args[0][2].lower())
 
@@ -143,12 +143,6 @@ class Stage(unittest.TestCase):
         off = copy.deepcopy(CFG); off["pipeline"] = dict(off["pipeline"], picture_check=False); calls, asked, _, _ = self.run_images([self.ITEM], [], off); self.assertEqual((len(calls), len(asked)), (1, 0))
         two = copy.deepcopy(CFG); two["pipeline"] = dict(two["pipeline"], picture_check_retries=2)
         calls, asked, _, _ = self.run_images([self.ITEM], [(False, ["x"]), (False, ["y"]), (False, ["z"])], two); self.assertEqual((len(calls), len(asked)), (3, 3))
-
-    def test_the_old_full_check_when_enabled_is_left_alone(self):
-        on = copy.deepcopy(CFG); on["verify"] = dict(on["verify"], enabled=True, retries=0)
-        with mock.patch.object(verify, "check", return_value=(True, [])) as full:
-            calls, asked, _, rep = self.run_images([self.ITEM], [], on)
-        self.assertEqual(len(asked), 0); self.assertEqual(full.call_count, 1)
 
 
 if __name__ == "__main__": unittest.main()
