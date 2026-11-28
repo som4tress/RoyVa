@@ -81,7 +81,7 @@ def vision(photo=SOLO, boxes=BOXES, checks=None):
 
     def ask(c, png, text, temperature=0.1, max_tokens=700, json_mode=False):
         asked.append(text)
-        if "Locate every PERSON" in text: return boxes
+        if "Locate every subject" in text: return boxes
         if "reference character picture" in text: return seq.pop(0) if len(seq) > 1 else (seq[0] if seq else good_check(["Husband", "Pal"]))
         return photo
     ask.asked = asked
@@ -180,7 +180,7 @@ class AssetsAreMadeOnce(unittest.TestCase):
         r = run_pictures(job)
         self.assertTrue(any("Pal" in p for p in r["t2i"]))                                      # the character without a photo is drawn alone
         self.assertFalse(any("Husband" in p for p in r["t2i"]), r["t2i"])                       # the photographed one is NOT: a redraw invented a different face
-        self.assertTrue(any("Locate every PERSON" in a for a in r["asked"]))
+        self.assertTrue(any("Locate every subject" in a for a in r["asked"]))      # a photo of a dog has no PERSON to find
         w, h = filmset.size_of(job.dir / "assets" / "char_hus.png")
         self.assertEqual((w, h), (89, 268))                                                     # the box 100..500 x 100..900 of the 200x300 photo, widened by the 6% pad: a cut-out, not the whole photo
         self.assertTrue((job.dir / "assets" / "char_hus_clean.png").is_file())
@@ -188,10 +188,10 @@ class AssetsAreMadeOnce(unittest.TestCase):
     def test_what_the_request_adds_to_that_person_lands_on_their_asset_in_its_one_edit(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
         r = run_pictures(job)
-        clean = [p for p in r["edit"] if p.startswith("Picture 1 is a person.")]
+        clean = [p for p in r["edit"] if p.startswith("Picture 1 shows one subject.")]
         self.assertEqual(len(clean), 1)                                                         # ONE edit, before any shot: every shot then inherits the addition
-        self.assertIn(GLOVES, clean[0]); self.assertIn("plain light grey background", clean[0]); self.assertIn("empty hands", clean[0])
-        g = next(g for g in r["graphs"] if any(str(n["inputs"].get("prompt", "")).startswith("Picture 1 is a person.") for n in g.values()))
+        self.assertIn(GLOVES, clean[0]); self.assertIn("plain light grey background", clean[0]); self.assertIn("nothing held", clean[0])
+        g = next(g for g in r["graphs"] if any(str(n["inputs"].get("prompt", "")).startswith("Picture 1 shows one subject.") for n in g.values()))
         self.assertEqual((g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]), (1328, 744))          # the picture every shot copies: drawn at the keyframe size, not at the asset size
         self.assertTrue(all(GLOVES not in p for p in r["t2i"]))
 

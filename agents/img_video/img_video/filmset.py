@@ -114,12 +114,12 @@ def assets(an, dec, look, subjects=()):
 
 CHAR_PROMPT = "{look}. A single {name}, alone, full body, standing, on a plain light grey background, nothing else in the picture. {style}"
 PLATE_PROMPT = "{plate} Completely empty: no people and no animals anywhere. {style}"
-CLEAN_PROMPT = ("Picture 1 is a person. Show the same person, alone, unchanged - the same face, hair, build and clothing - standing against a plain light grey background, evenly lit, "
-                "with empty hands holding nothing at all, nothing else in the picture.")
-CLEAN_ADD = " The only change: this person is {add}."
+CLEAN_PROMPT = ("Picture 1 shows one subject. Show that very same subject - whatever it is - alone and unchanged in every way, against a plain light grey background, evenly lit, "
+                "nothing else in the picture and nothing held. Never replace it with a different kind of subject.")      # naming a kind here turned a photo of a dog into a woman
+CLEAN_ADD = " The only change: {add}."
 
-BOXES_ASK = ('Locate every PERSON in this picture. Return JSON {{"boxes": [{{"name": "...", "box": [x1,y1,x2,y2]}}]}} with one box per person, tight around that whole person head to feet, '
-             'coordinates 0 to 1000. Name them in left-to-right order using these names if they fit: {names}.')
+BOXES_ASK = ('Locate every subject in this picture - whatever it is. Return JSON {{"boxes": [{{"name": "...", "box": [x1,y1,x2,y2]}}]}} with one box around the WHOLE of each subject, '
+             'coordinates 0 to 1000. Name them left to right using these names if they fit: {names}.')
 
 FRAMING_WORDS = {"wide": "A wide shot: the characters are small in a broad view of the place.",
                  "medium": "A medium shot: the characters from about the knees up.",
