@@ -96,7 +96,18 @@ def _rank(subs, j):
     return order.index(j - 1) + 1
 
 
-def assets(an, dec, look, subjects=(), n=None):
+FILLER = {"a", "an", "the", "of", "in", "with", "and", "is", "are", "his", "her", "its", "their", "wearing", "worn"}
+
+
+def said_by_user(stated, query):
+    """Only the parts of a subject's stated look that the user actually wrote. The writer fills `stated_look` with its own
+    description of the subject, and passing that to the one edit told the model to CHANGE the subject into its own description."""
+    q = set(re.findall(r"[a-z]+", (query or "").lower()))
+    keep = [it for it in re.split(r"[,;]", stated or "") if (w := set(re.findall(r"[a-z]+", it.lower())) - FILLER) and w <= q]
+    return ", ".join(x.strip(" .") for x in keep if x.strip(" ."))
+
+
+def assets(an, dec, look, subjects=(), n=None, query=""):
     """The assets to make once, before any shot: one picture per character and one per place used. A character the user photographed carries which photo they are in and where they stand in it
     left to right (`subjects` = what each photo shows, from director.describe_photos), so the crop takes the right one, and `add` is only what the REQUEST adds to them - their photo already shows the rest,
     and that addition is put on them by the one edit of the crop, which every shot then inherits. A character without a photo carries the look the director fixed for them.
@@ -109,7 +120,7 @@ def assets(an, dec, look, subjects=(), n=None):
         a = {"id": c["id"], "name": cut(c["name"], NAME_CHARS)}
         if c.get("photo") and c.get("photos") and not c.get("portrait"):
             k = c["photos"][0]; j = min((int(x.split(".")[1]) for x in inside.get(c["id"], []) if x.startswith(f"{k}.") and x.split(".")[1].isdigit()), default=1)
-            a["photo"] = k; a["person"] = _rank(subjects[k - 1] if 1 <= k <= len(subjects) else [], j); a["add"] = cut(stated.get(c["id"], ""), ADD_CHARS)
+            a["photo"] = k; a["person"] = _rank(subjects[k - 1] if 1 <= k <= len(subjects) else [], j); a["add"] = cut(said_by_user(stated.get(c["id"], ""), query), ADD_CHARS)
         a["look"] = cut(c.get("appearance") or "", APPEARANCE_CHARS)
         out["characters"].append(a)
     return out

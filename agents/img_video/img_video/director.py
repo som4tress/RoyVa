@@ -816,7 +816,7 @@ def _direct(job, cfg, caps, feed):
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
     fs = filmset.on(cfg, req) and bool(an.get("places"))                 # the asset path replaces portraits, clean references and the fixed set: every character and every place already gets its own picture
-    spec = filmset.assets(an, dec, dec["style"]["look"], describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [], n) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
+    spec = filmset.assets(an, dec, dec["style"]["look"], describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [], n, req.get("query", "")) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
     if spec:
         job.log("  assets to make once, before any shot: " + ", ".join(f"{a['name']} ({'cropped from photo ' + str(a['photo']) if a.get('photo') else 'drawn'})" for a in spec["characters"])
                 + (" | plates: " + ", ".join(p["name"] for p in spec["places"]) if spec["places"] else ""))

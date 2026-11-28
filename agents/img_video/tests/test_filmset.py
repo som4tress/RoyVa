@@ -100,7 +100,7 @@ def run_director(characters, shot_chars, cfg=None, photo=True, subjects=SOLO, **
     """The director alone; returns (the job, kept on disk for the picture stage, items.json, the messages it fed the picture stage)."""
     msgs = []
     d = tempfile.mkdtemp(); _DIRS.append(d); (Path(d) / "jobs").mkdir()
-    job = Job.create(Path(d) / "jobs", {"query": "q", "count": len(shot_chars), "aspect": "16:9", "video": True})
+    job = Job.create(Path(d) / "jobs", {"query": f"a video of them, {GLOVES}", "count": len(shot_chars), "aspect": "16:9", "video": True})      # "add" keeps only what the USER wrote
     if photo:
         p = Path(d) / "me.png"; p.write_bytes(png_bytes("white", 200, 300)); job.add_references([p])
     job.write("plan.json", {"count": len(shot_chars), "needs_web": False, "research_questions": [], "tone": "t", "narrated": True}); job.write("research.json", [])
