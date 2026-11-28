@@ -23,6 +23,16 @@ Jobs live in `jobs/<id>/` (git-ignored). Commands: `python -m img_video --help`.
 - Tests: `python3 -m unittest mcp.img_video.test_server` (from RoyVa/), `gateway/.venv/bin/python -m pytest` (330), `node --test bridge/*.test.mjs` (79).
 
 
+## How a video's pictures are made (`[director] assets`, 2026-11-27)
+
+A video's pictures are **composed from assets made once**, not drawn one long description at a time (`img_video/filmset.py`; measured over many runs):
+
+1. **Assets, before any shot.** A character the user attached a photo of is **cropped** out of that photo (the local vision model gives the boxes, ffmpeg cuts) — never redrawn, because a redraw invented a different face. A character with no photo is drawn once by Qwen-Image 2.1, alone, full body, on plain light grey. Every place the shots use is drawn once, **empty**: the plate. A cropped asset then gets **one** Qwen-Image-Edit pass: grey background, empty hands, plus whatever the request *adds* to that person ("wearing black leather gloves") — the only chance to add it, since every shot copies this picture.
+2. **Keyframes.** Qwen-Image-Edit 2511 (`[edit]`) composes each shot through `TextEncodeQwenImageEditPlus`, which labels the connected images "Picture 1/2/3": Picture 1 is the shot's plate (cropped to the shot's framing), Pictures 2-3 the characters in it (at most two). The prompt **names** each slot and never describes what it already shows — "Picture 1 is a race track" overrode the plate, "Picture 1 is the place" did not. Keyframes are drawn at ~1 MP (1328x744 for 16:9) and the clip stage downscales.
+3. **Check.** The shot's reference assets are stacked in a row above the candidate frame into one image (the vision model takes a single image) and asked whether each character is the same creature as its reference, how many strangers appear, whether the place matches and whether a head is cut off. Up to `[edit] candidates` tries; the best is kept and `verify.json` records every one.
+
+The work is batched on purpose: all the Qwen-Image work first, then all the Qwen-Image-Edit work, because swapping the model on the 3090 costs about 40 s. `[director] assets = false` (or an empty `[edit] unet`) gives the old long-per-shot-prompt path back, with its portraits, clean references and narrow picture check, unchanged; picture sets never use this path.
+
 ## Animation stages (video)
 
 `python3 -m img_video run "<query>" --count N --aspect 1:1 --video` (or `--job <id> --video` on a finished image set) adds four resumable stages after the pictures:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import comfy, config, director, guard, llm, local_sd, progress, research, verify, video
+from . import comfy, config, director, filmset, guard, llm, local_sd, progress, research, verify, video
 from .jobs import Job, fingerprint
 
 V = {"plan": 8, "research": 2, "direct": 7, "images": 12}     # per-stage prompt version: bump when that stage's prompt or logic changes so old results are not reused
@@ -96,14 +96,14 @@ def do_research(job, cfg, caps):
 
 class ListSource:
     """The shots of a finished director stage, read from the job folder."""
-    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]; self.portraits = self.d.get("portraits", []); self.cleans = self.d.get("cleans", [])
+    def __init__(self, job): self.d = job.read("items.json"); self.style = job.read("direction.json")["style_line"]; self.portraits = self.d.get("portraits", []); self.cleans = self.d.get("cleans", []); self.assets = self.d.get("assets")
     def first(self): return bool(self.d["items"])
     def items(self): yield from enumerate(self.d["items"], 1)
 
 
 class FeedSource:
     """The shots of a director that is still writing: each arrives (put) as soon as it is final, so pictures can be drawn while the next shot is being written. Messages: ("style", line), ("shot", item), ("end",), ("error", text)."""
-    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []
+    def __init__(self): self.q = queue.Queue(); self.style = None; self._first = None; self.portraits = []; self.cleans = []; self.assets = None
     def put(self, msg): self.q.put(msg)
     def _take(self):
         msg = self.q.get()
@@ -114,6 +114,7 @@ class FeedSource:
         while True:
             msg = self._take()
             if msg[0] == "style": self.style = msg[1]
+            elif msg[0] == "assets": self.assets = msg[1]
             elif msg[0] == "portraits": self.portraits = msg[1]
             elif msg[0] == "cleans": self.cleans = msg[1]
             elif msg[0] == "shot": self._first = msg[1]; return True
@@ -155,6 +156,8 @@ def _images(job, cfg, caps, source):
     if local: local_sd.preflight(cfg["local"])
     else: comfy.preflight(base, cfg["comfy"]); comfy.wait_until_free(base, log=job.log)
     (job.dir / "images").mkdir(exist_ok=True); report = {}; render = 0.0
+    if filmset.on(cfg, req) and getattr(source, "assets", None):      # [director] assets: the pictures are composed from assets made once (filmset.draw), not drawn one long description at a time
+        return filmset.draw(job, cfg, caps, source, (w, h))           # the plates are drawn at the picture size; the keyframes at the edit model's own size
     ref_names = None; portraits = sorted(getattr(source, "portraits", None) or [], key=lambda p: p["number"])
     if portraits:                                                       # subjects without a photo: drawn once, plain, before any shot; they are then the reference for every picture that shows them
         (job.dir / "portraits").mkdir(exist_ok=True)
@@ -237,7 +240,8 @@ def _direct_inputs(base, job, cfg, caps, req, pl):
 
 def _images_inputs(base, cfg, req, items, style, caps=None, job=None):
     return dict(base, v=V["images"], items=items, **({"references": job.reference_hashes()} if job is not None and req.get("references") else {}), aspect=req["aspect"], style=style, comfy=cfg["comfy"], image=cfg["image"], local=cfg["local"], image_text=cfg["policy"].get("image_text", ""),
-                **({"video_size": picture_size(cfg, caps, req)} if (req.get("video") and caps) else {}))
+                **({"video_size": picture_size(cfg, caps, req)} if (req.get("video") and caps) else {}),
+                **({"edit": cfg["edit"], "keyframe_size": filmset.keyframe_size(cfg, caps, req)} if (caps and filmset.on(cfg, req)) else {}))      # the edit model and the keyframe size decide the pictures of the asset path
 
 
 def _stage_done(job, name, inputs, outputs):

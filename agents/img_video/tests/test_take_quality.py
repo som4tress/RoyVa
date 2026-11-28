@@ -13,6 +13,7 @@ from img_video.jobs import Job
 from test_director_cast import ONE, make_fake
 
 CFG, CAPS = config.load()
+CFG["director"] = dict(CFG["director"], assets=False)      # these tests pin the long-per-shot-prompt path; test_filmset covers the asset path ([director] assets, shipped on)
 
 
 def plain():

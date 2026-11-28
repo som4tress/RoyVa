@@ -78,21 +78,65 @@ def backend(c):
     return b
 
 
+def _missing(base, need, c):
+    """Which of the configured model files the server does not offer, as readable lines."""
+    out = []
+    for node, field, key in need:
+        have = _combo(base, node, field)
+        if c[key] not in have: out.append(f"{node}.{field}: '{c[key]}' not in {len(have)} offered files")
+    return out
+
+
 def preflight(base, cfg_comfy):
     """Fail loudly if ComfyUI is unreachable or a configured model file is not offered (a silently wrong default once cost us a day of misleading benchmarks)."""
     try:
         json.loads(_call(base, "/system_stats", timeout=10))
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ComfyError(f"ComfyUI at {base} is not reachable: {e}")
-    missing = []
     need = list(FILES[backend(cfg_comfy)])
     if backend(cfg_comfy) == "qwen-image-21" and cfg_comfy.get("qwen_lora"): need.append(("LoraLoaderModelOnly", "lora_name", "qwen_lora"))
-    for node, field, key in need:
-        have = _combo(base, node, field)
-        if cfg_comfy[key] not in have:
-            missing.append(f"{node}.{field}: '{cfg_comfy[key]}' not in {len(have)} offered files")
+    missing = _missing(base, need, cfg_comfy)
     if missing:
         raise ComfyError("model files not available on the ComfyUI server: " + "; ".join(missing))
+
+
+EDIT_FILES = (("UNETLoader", "unet_name", "unet"), ("CLIPLoader", "clip_name", "clip"), ("VAELoader", "vae_name", "vae"), ("LoraLoaderModelOnly", "lora_name", "lora"))
+
+
+def edit_preflight(base, c):
+    """The same loud check for the [edit] model (Qwen-Image-Edit), run once before any asset is made: a missing file would otherwise only show up after every asset had been drawn."""
+    missing = _missing(base, EDIT_FILES, c)
+    if missing: raise ComfyError("edit model files not available on the ComfyUI server: " + "; ".join(missing))
+
+
+def edit_workflow(prompt, images, seed, width, height, c):
+    """Qwen-Image-Edit 2511 graph: the connected pictures are the material, the prompt says what to make of them.
+    TextEncodeQwenImageEditPlus names them "Picture 1", "Picture 2", "Picture 3" to the text encoder, which is the whole point: the prompt can address each slot ("Picture 1 is the place") instead of
+    describing it, and a slot described in words overrode the picture itself (measured). `images` are names already uploaded to the server's input folder, in slot order.
+    The negative side encodes an empty prompt over the SAME pictures, so both sides see the same material; at cfg 1 it is not sampled, but the node pair is what the model's own template uses."""
+    pos, neg = "4", "4n"
+    g = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": c["unet"], "weight_dtype": "default"}},
+         "9": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": c["lora"], "strength_model": float(c.get("lora_weight", 1.0))}},
+         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": c["clip"], "type": "qwen_image", "device": "default"}},
+         "3": {"class_type": "VAELoader", "inputs": {"vae_name": c["vae"]}},
+         pos: {"class_type": "TextEncodeQwenImageEditPlus", "inputs": {"clip": ["2", 0], "prompt": prompt, "vae": ["3", 0]}},
+         neg: {"class_type": "TextEncodeQwenImageEditPlus", "inputs": {"clip": ["2", 0], "prompt": "", "vae": ["3", 0]}},
+         "5": {"class_type": "EmptyLatentImage", "inputs": {"width": int(width), "height": int(height), "batch_size": 1}},
+         "6": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "positive": [pos, 0], "negative": [neg, 0], "latent_image": ["5", 0], "seed": seed, "steps": int(c["steps"]), "cfg": float(c["cfg"]),
+                                                    "sampler_name": c.get("sampler", "euler"), "scheduler": c.get("scheduler", "simple"), "denoise": 1.0}},
+         "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["3", 0]}},
+         "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "img_video"}}}
+    for i, name in enumerate(images, 1):
+        g[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        g[pos]["inputs"][f"image{i}"] = [f"1{i}", 0]
+        g[neg]["inputs"][f"image{i}"] = [f"1{i}", 0]
+    return g
+
+
+def edit_image(base, c, prompt, images, seed, width, height, timeout=600):
+    """One composition by the edit model; returns (png_bytes, seconds)."""
+    t = time.time()
+    return run(base, edit_workflow(prompt, images, seed, width, height, c), timeout=timeout), time.time() - t
 
 
 def queue_state(base):

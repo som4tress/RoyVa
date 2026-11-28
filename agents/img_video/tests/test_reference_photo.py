@@ -8,6 +8,7 @@ from img_video import comfy, compose, config, director, guard, llm, pipeline
 from img_video.jobs import Job
 
 CFG, CAPS = config.load()
+CFG["director"] = dict(CFG["director"], assets=False)      # these tests pin the long-per-shot-prompt path; test_filmset covers the asset path ([director] assets, shipped on)
 OUTFIT = "navy trench coat, red beret"
 SCENE = {"subject": "The person strolls along a rainy cobblestone street, facing the camera", "setting": "Paris street, wide shot", "colors": "grey rain, warm cafe light"}
 

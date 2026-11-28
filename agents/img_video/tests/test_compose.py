@@ -9,6 +9,7 @@ from img_video import comfy, compose, config, director, llm, pipeline
 from img_video.jobs import Job
 
 CFG, CAPS = config.load()
+CFG["director"] = dict(CFG["director"], assets=False)      # these tests pin the long-per-shot-prompt path; test_filmset covers the asset path ([director] assets, shipped on)
 ANN = {"label": "Ann (left in reference image 1)", "outfit": "red dress, red tights, black boots, black leather gloves"}
 BO = {"label": "Bo (right in reference image 1)", "outfit": "khaki cargo pants, white shirt, dark shoes"}
 STYLE = [("look", "cinematic photo"), ("palette", "warm gold and red"), ("lighting", "soft sunset light"), ("camera", "eye-level")]

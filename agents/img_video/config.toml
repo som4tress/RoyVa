@@ -47,6 +47,24 @@ qwen_steps = 25
 qwen_cfg = 1.0
 qwen_lora = ""                                            # e.g. "qwen_image_2.1_lightning4.safetensors" with qwen_steps 4, qwen_cfg 1.0
 
+[edit]
+# Qwen-Image-Edit 2511 on the 3090: the model that COMPOSES a shot's picture out of the assets ([director] assets; img_video/filmset.py). It is never used for the old path.
+# The node TextEncodeQwenImageEditPlus labels the connected images "Picture 1", "Picture 2", "Picture 3", which is what lets one prompt address the plate and each character separately.
+unet = "qwen_image_edit_2511_int8_convrot.safetensors"
+clip = "qwen_2.5_vl_7b_fp8_scaled.safetensors"    # the edit model's own text encoder (Qwen2.5-VL): it reads the connected pictures as well as the words, so the picture slots and the prompt are understood together
+vae = "qwen_image_vae.safetensors"
+lora = "Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors"   # step-distilled LoRA: 4 steps instead of ~25, which is what makes 5 candidates per keyframe affordable
+lora_weight = 1.0
+steps = 4                                   # the LoRA's own step count; fewer blurs, more only costs time
+cfg = 1.0                                   # distilled model: a cfg above 1 costs a second guidance pass and gains nothing (same measurement as [comfy] qwen_cfg)
+sampler = "euler"
+scheduler = "simple"
+width = 1328                                # the keyframe is drawn near the model's native ~1 MP and the clip stage downscales it: at the clip size (864x480) a hand is a few dozen pixels and
+height = 744                                # a black glove on a black sleeve is lost (measured: 1 of 12 keyframes kept both). Other aspects keep this pixel count (filmset.keyframe_size).
+candidates = 5                              # candidates per keyframe; the first one the checker passes is kept, otherwise the one with the fewest problems. Each costs about one 4-step edit
+asset_width = 480                           # a character drawn alone: full body, so taller than wide; it is only a reference, never a frame of the film
+asset_height = 640
+
 [tts]
 python = "~/RoyVa/runtime/tts/cb/bin/python"   # venv with Chatterbox; runs on this machine's CPU
 
@@ -107,6 +125,10 @@ sheet_subjects = 2                     # most subjects on one sheet (a picture c
 narration_subject = true                    # a fact-based narrated piece: the writer says what each line is about and the line must name it (false = the old free narration)
 style_share = 0.25                      # share of the prompt cap the style line may use (the rest goes to the scene and the no-text clause)
 scene_weights = { subject = 0.50, setting = 0.25, colors = 0.25 }     # how the scene's character budget is split between its fields (must name exactly the scene fields)
+assets = true                           # VIDEO ONLY: build the pictures from assets made once instead of drawing each shot from a long description (img_video/filmset.py, measured 2026-11-27).
+                                        # A photographed character is cropped out of their photo (never redrawn: a redraw invented a different face), a character without a photo is drawn once alone,
+                                        # every place is drawn once empty, and each shot is then composed on its place by Qwen-Image-Edit 2511 ([edit]) and checked against the references.
+                                        # false, or no [edit] model, = the old long-per-shot-prompt path with portraits and clean references, unchanged.
 take_quality = true                     # what chaining brought, without the chaining (owner 2026-11-25): natural-pace motion wording with everyone kept in frame, every picture shows the photographed subjects' faces
                                         # (checked, redrawn if not), clips at the [takes] size/steps/LoRAs/pace (832x480, 4 steps: ~77 s per clip in a batch vs ~29 s), no slowed clips. false = the old director.
 
