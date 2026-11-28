@@ -37,6 +37,9 @@ def good_check(names): return json.dumps({"same": {n: True for n in names}, "str
 def bad_check(names, who): return json.dumps({"same": {n: (n != who) for n in names}, "strangers": 0, "place_ok": True, "cut_off": False})
 
 
+def asset_check(how_many=1, plain=True, matches=True): return json.dumps({"how_many": how_many, "plain": plain, "matches": matches})
+
+
 _PNG = {}
 
 
@@ -75,14 +78,16 @@ def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framing
     return fake
 
 
-def vision(photo=SOLO, boxes=BOXES, checks=None):
-    """The local vision model: what the photo shows, where the people are in it, and the verdict on each candidate frame (in order; the last answer repeats)."""
-    seq = list(checks or [])
+def vision(photo=SOLO, boxes=BOXES, checks=None, assets=None):
+    """The local vision model: what the photo shows, where the people are in it, whether one asset is a single subject on a plain background, and the verdict on each candidate frame
+    (each queue in order; its last answer repeats)."""
+    seq = list(checks or []); ass = list(assets or [])
     asked = []
 
     def ask(c, png, text, temperature=0.1, max_tokens=700, json_mode=False):
         asked.append(text)
         if "Locate every subject" in text: return boxes
+        if "This single picture" in text: return ass.pop(0) if len(ass) > 1 else (ass[0] if ass else asset_check())
         if "reference subject picture" in text: return seq.pop(0) if len(seq) > 1 else (seq[0] if seq else good_check(["Husband", "Pal"]))
         return photo
     ask.asked = asked
@@ -113,7 +118,7 @@ def prompt_of(wf):
     return next((str(n["inputs"].get("prompt") or "") for n in wf.values() if str(n.get("class_type", "")).startswith("TextEncodeQwenImage") and n["inputs"].get("prompt")), "")
 
 
-def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None):
+def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None):
     """The picture stage with the 3090 mocked at comfy.run, so the real graphs (and the real prompts in them) are what the test sees.
     `fail` is a test on the graph's prompt: the box refuses that render, which is how a dead asset or a dead plate is played back."""
     graphs, uploads = [], []
@@ -122,7 +127,7 @@ def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None):
         graphs.append(wf)
         if fail and fail(prompt_of(wf)): raise comfy.ComfyError("the box refused this one")
         return png_bytes(COLORS[len(graphs) % len(COLORS)])
-    look = vision(boxes=boxes, checks=checks)
+    look = vision(boxes=boxes, checks=checks, assets=assets)
     with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "edit_preflight"), \
          mock.patch.object(comfy, "run", side_effect=run), mock.patch.object(comfy, "upload", side_effect=lambda base, data, name: uploads.append((name, data)) or name), \
          mock.patch.object(llm, "ask_about_image", side_effect=look):
@@ -311,8 +316,11 @@ class TheCheck(unittest.TestCase):
         one = json.dumps({"same": {"Husband": True, "Pal": False}, "strangers": 0, "place_ok": True, "cut_off": False})
         r = run_pictures(job, checks=[two, one] + [two] * 8)
         rep = job.read("verify.json")["1"]
-        self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 is the place.")]), CFG["edit"]["candidates"])
+        key = [p for p in r["edit"] if p.startswith("Picture 1 is the place.")]
+        self.assertEqual(len([p for p in key if ACTION in p]), CFG["edit"]["candidates"])         # the NORMAL candidates are unchanged in number...
+        self.assertEqual(len([p for p in key if filmset.SIMPLE_ACTION in p]), 1)                  # ...and every one of them had an identity problem, so the shot got one simplified attempt as well
         self.assertEqual(rep[-1]["attempt"], 2); self.assertIs(rep[-1]["ok"], False); self.assertEqual(rep[-1]["problems"], ["Pal does not match their reference"])     # result.json reads the last row
+        self.assertIs(rep[-1]["published_with_problems"], True)
 
     def test_the_question_puts_the_references_above_the_frame_and_asks_about_the_frame_only(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
@@ -455,7 +463,119 @@ class TheBestCandidate(unittest.TestCase):
         bad = json.dumps({"same": {"Husband": False, "Pal": True}, "strangers": 0, "place_ok": True, "cut_off": False})
         run_pictures(job, checks=[bad])
         sheets = sorted(p.name for p in (job.dir / "assets").iterdir() if p.name.startswith("check"))
-        self.assertEqual(sheets, [f"check01_{k}.png" for k in range(1, CFG["edit"]["candidates"] + 1)])      # the evidence for every rejected frame, not just the last
+        self.assertEqual(sheets, [f"check01_{k}.png" for k in range(1, CFG["edit"]["candidates"] + 1)] + ["check01_simple.png"])      # the evidence for every rejected frame, not just the last, the simplified attempt included
+
+
+class AnAssetIsCheckedBeforeAnythingIsBuiltOnIt(unittest.TestCase):
+    """A drawn character was used unchecked: one weak draw (a character without the robes and glasses its own description named) was the reference all seven shots of a run were composed on.
+    A DRAWN asset is now verified against the words the director wrote for it and drawn again if it fails; a CROPPED one is never redrawn (a redraw invents a different face), but its one clean edit is."""
+    def test_a_drawn_asset_that_does_not_match_its_words_is_drawn_again_and_the_clean_draw_is_kept(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job, assets=[asset_check(matches=False), asset_check()])
+        pal = [p for p in r["t2i"] if "Pal" in p]
+        self.assertEqual(len(pal), 2); self.assertEqual(pal[0], pal[1])                           # the same words, drawn again
+        g = [g for g in r["graphs"] if any("Pal" in str(n["inputs"].get("prompt", "")) for n in g.values())]
+        self.assertNotEqual(g[0]["6"]["inputs"]["seed"], g[1]["6"]["inputs"]["seed"])              # a new seed, like a keyframe candidate
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "drawn"]
+        self.assertEqual([x["ok"] for x in rows], [False, True, True]); self.assertTrue(rows[-1]["kept"])
+        self.assertEqual(rows[0]["problems"], ["Pal does not match their reference"])
+
+    def test_a_drawn_asset_no_draw_passes_is_still_used_and_the_log_says_what_is_wrong_with_it(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job, assets=[asset_check(how_many=2)])
+        self.assertEqual(len([p for p in r["t2i"] if "Pal" in p]), CFG["edit"]["asset_candidates"])
+        self.assertTrue((job.dir / "assets" / "char_pal.png").is_file())                           # a shot composed without its character is worse than one composed on the best draw
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "drawn"]
+        self.assertEqual(rows[-1]["problems"], ["1 stranger(s) in the frame"]); self.assertIs(rows[-1]["ok"], False)
+        self.assertIn("kept draw 1 of 3", (job.dir / "log.txt").read_text())
+
+    def test_a_photographed_asset_is_never_redrawn_but_its_one_clean_edit_is_checked_and_done_again(self):
+        job, _, _ = run_director([PHOTO_CHAR], [["hus"]])
+        r = run_pictures(job, assets=[asset_check(plain=False), asset_check()])
+        self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 shows one subject.")]), 2)
+        self.assertFalse(any("Husband" in p for p in r["t2i"]), r["t2i"])                          # not one redraw of the photographed subject
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "clean"]
+        self.assertEqual([x["ok"] for x in rows], [False, True, True]); self.assertEqual(rows[0]["problems"], [filmset.ASSET_BG])
+
+    def test_the_look_is_asked_only_of_a_drawn_asset_because_a_crop_is_exact(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job)
+        asks = [a for a in r["asked"] if "This single picture" in a]
+        self.assertEqual(len(asks), 2)                                                             # the drawn character and the one clean edit of the crop
+        drawn = next(a for a in asks if "matches" in a); crop = next(a for a in asks if "matches" not in a)
+        self.assertIn("red overalls", drawn); self.assertIn("how_many", crop); self.assertIn("plain", crop)
+        for a in asks: self.assertIn("a person, an animal, a vehicle, an object", a)               # everything is a subject: the question may never assume a person
+
+    def test_the_asset_verdict_is_ranked_the_way_a_keyframes_is_and_a_checker_that_cannot_run_keeps_the_picture(self):
+        png = png_bytes()
+        with mock.patch.object(llm, "ask_about_image", return_value=asset_check(how_many=2, plain=False)):
+            self.assertEqual(filmset.check_asset(CFG, png, "Leo", "a dog"), ["1 stranger(s) in the frame", filmset.ASSET_BG])
+        with mock.patch.object(llm, "ask_about_image", return_value=asset_check(how_many=0)):
+            self.assertEqual(filmset.check_asset(CFG, png, "Leo", "a dog"), ["Leo does not match their reference"])      # nothing there to be the subject
+        with mock.patch.object(llm, "ask_about_image", return_value=asset_check(matches=False)):
+            self.assertEqual(filmset.check_asset(CFG, png, "Leo"), [])                              # no words passed (a crop): the look is never asked about
+            self.assertGreater(filmset.cost(filmset.check_asset(CFG, png, "Leo", "a dog")), filmset.cost([filmset.ASSET_BG]))      # not the subject outranks a busy background
+        for answer in ("not json", json.dumps({"how_many": "two"})):
+            with mock.patch.object(llm, "ask_about_image", return_value=answer): self.assertEqual(filmset.check_asset(CFG, png, "Leo", "a dog"), [])
+        with mock.patch.object(llm, "ask_about_image", side_effect=llm.LLMError("down")):
+            self.assertEqual(filmset.check_asset(CFG, png, "Leo", "a dog"), [])
+
+
+class NothingShipsSilentlyWithAnIdentityProblem(unittest.TestCase):
+    """Shot 1 of a real run failed its check on all 6 candidates ("1 stranger(s) in the frame; Leo does not match their reference") and was published without a word.
+    Every candidate having a SERIOUS problem now buys one last attempt with the shot simplified, and whatever goes out says what is wrong with it."""
+    BAD = json.dumps({"same": {"Husband": False, "Pal": True}, "strangers": 1, "place_ok": True, "cut_off": False})
+
+    def test_the_last_attempt_drops_to_the_first_subject_of_the_shot_with_a_plain_action(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job, checks=[self.BAD] * CFG["edit"]["candidates"] + [good_check(["Husband"])])
+        simple = next(p for p in r["edit"] if filmset.SIMPLE_ACTION in p)
+        self.assertNotIn("Pal", simple); self.assertIn("exactly 1 subject(s)", simple); self.assertNotIn(ACTION, simple)
+        g = next(g for g in r["graphs"] if filmset.SIMPLE_ACTION in prompt_of(g))
+        enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        self.assertTrue(g[enc["inputs"]["image1"][0]]["inputs"]["image"].endswith("_plate_track_medium.png"))
+        self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_hus.png")); self.assertNotIn("image3", enc["inputs"])
+        rep = job.read("verify.json")["1"]
+        self.assertIs(rep[-1]["simplified"], True); self.assertIs(rep[-1]["ok"], True); self.assertTrue(rep[-1]["kept"]); self.assertNotIn("published_with_problems", rep[-1])
+        self.assertEqual((job.dir / "images" / "01.png").read_bytes(), png_bytes(COLORS[len(r["graphs"]) % len(COLORS)]))      # the kept picture is the simplified one
+
+    def test_a_simplified_attempt_that_is_no_better_publishes_the_best_candidate_and_says_so(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        run_pictures(job, checks=[self.BAD])
+        rep = job.read("verify.json")["1"]
+        self.assertIs(rep[-2]["simplified"], True); self.assertIs(rep[-2]["ok"], False)
+        self.assertTrue(rep[-1]["kept"]); self.assertIs(rep[-1]["published_with_problems"], True)      # visible afterwards, not only in the log
+        self.assertEqual(rep[-1]["problems"], ["1 stranger(s) in the frame", "Husband does not match their reference"])
+        log = (job.dir / "log.txt").read_text()
+        self.assertIn("PUBLISHED WITH PROBLEMS", log); self.assertIn("every candidate had an identity problem", log)
+
+    def test_a_framing_nit_is_not_worth_a_render_so_the_shot_is_not_simplified(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        nits = json.dumps({"same": {"Husband": True, "Pal": True}, "strangers": 0, "place_ok": False, "cut_off": True})
+        r = run_pictures(job, checks=[nits])
+        self.assertEqual(len([p for p in r["edit"] if filmset.SIMPLE_ACTION in p]), 0)
+        rep = job.read("verify.json")["1"]
+        self.assertEqual(len(rep), CFG["edit"]["candidates"] + 1); self.assertIs(rep[-1]["published_with_problems"], True)      # kept as before, but no longer silently
+
+    def test_the_log_counts_the_candidates_that_were_really_rendered(self):
+        """The row repeated for the kept picture was counted as a candidate: the shot that went out wrong on 2026-11-28 had 5 candidates and 5 check sheets but logged "from 6 candidate(s)"."""
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        run_pictures(job, checks=[self.BAD])
+        sheets = len([p for p in (job.dir / "assets").iterdir() if p.name.startswith("check01_") and "simple" not in p.name])
+        self.assertIn(f"from {sheets} candidate(s) + 1 simplified", (job.dir / "log.txt").read_text())
+        job2, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        run_pictures(job2, checks=[good_check(["Husband", "Pal"])])
+        self.assertIn("from 1 candidate(s): clean", (job2.dir / "log.txt").read_text())
+
+    def test_the_counts_the_job_logs_at_the_end_tell_the_three_apart(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus", "pal"], ["hus", "pal"]])
+        clean = good_check(["Husband", "Pal"])
+        run_pictures(job, checks=[clean] + [self.BAD] * CFG["edit"]["candidates"] + [good_check(["Husband"])] + [self.BAD])      # shot 1 clean, shot 2 simplified, shot 3 published with problems
+        self.assertIn("3 keyframe(s): 1 clean, 1 simplified, 1 published with problems", (job.dir / "log.txt").read_text())
+
+    def test_no_prompt_of_a_simplified_shot_assumes_the_subject_is_a_person(self):
+        for w in NoPromptAssumesTheSubjectIsAPerson.BODY: self.assertNotIn(w, filmset.SIMPLE_ACTION, w)
+        self.assertNotIn("stands", filmset.SIMPLE_ACTION); self.assertNotIn("face", filmset.SIMPLE_ACTION)
 
 
 class CropBoxes(unittest.TestCase):
@@ -549,6 +669,7 @@ class Defaults(unittest.TestCase):
         self.assertEqual(e["vae"], "qwen_image_vae.safetensors"); self.assertIn("Lightning-4steps", e["lora"])
         self.assertEqual((e["steps"], e["cfg"], e["sampler"], e["scheduler"]), (4, 1.0, "euler", "simple"))
         self.assertEqual((e["width"], e["height"]), (1328, 744)); self.assertGreaterEqual(e["candidates"], 1)
+        self.assertGreaterEqual(e["asset_candidates"], 1)                                     # draws of an asset that fails its own check; a crop is never redrawn, only its one clean edit is repeated
 
 
 if __name__ == "__main__":

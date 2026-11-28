@@ -62,6 +62,9 @@ scheduler = "simple"
 width = 1328                                # the keyframe is drawn near the model's native ~1 MP and the clip stage downscales it: at the clip size (864x480) a hand is a few dozen pixels and
 height = 744                                # a black glove on a black sleeve is lost (measured: 1 of 12 keyframes kept both). Other aspects keep this pixel count (filmset.keyframe_size).
 candidates = 5                              # candidates per keyframe; the first one the checker passes is kept, otherwise the one with the fewest problems. Each costs about one 4-step edit
+asset_candidates = 3                        # draws of a character that has no photo, until the checker passes one: the asset is the reference every shot copies, and one weak draw
+                                            # (a character without the robes and glasses its own description named) was built on by all seven shots of a run before anything looked at it.
+                                            # The same count limits the re-edits of a cropped asset's one clean edit. A crop itself is NEVER redrawn.
 asset_width = 480                           # a character drawn alone: full body, so taller than wide; it is only a reference, never a frame of the film
 asset_height = 640
 

@@ -15,6 +15,10 @@ Videos only, switched by [director] assets; off (or no [edit] model configured) 
   CHECK: the shot's reference assets in a row ABOVE the candidate frame, stacked into ONE image (the vision model takes a single image), and one question:
     is each subject the same thing as its reference, how many strangers appear, does the place match, is a subject cut off. Up to [edit] candidates; the best is kept,
     and "best" weighs a subject that is not its reference, or a stranger, above any framing nit (the count alone ranked them level).
+    When EVERY candidate has an identity problem the shot gets one last attempt SIMPLIFIED - its single most important subject and a plain action - because most of those failures are
+    several subjects confused with each other; if that is not clean either, the best candidate is published and SAID to be published with problems, in the log and in verify.json.
+  A DRAWN asset is checked the same way before anything is built on it (measured 2026-11-28: a weak drawn character - no robes, no glasses - was the reference for all seven shots of a run)
+    and redrawn up to [edit] asset_candidates times. A CROPPED asset is never redrawn, but its one clean edit is checked for "one subject, plain background" and re-edited if it is not.
 
 Batched on purpose: all the Qwen-Image work (characters, plates) runs first, then all the Qwen-Image-Edit work (the one edit per crop, then the keyframes),
 because swapping the model on the 3090 costs about 40 s.
@@ -142,6 +146,8 @@ FRAMING_WORDS = {"wide": "A wide shot: the subjects are small in a broad view of
                  "close": "A close shot: the upper third of each subject fills the frame, its details clearly visible."}
 
 PLATE_KEEP = {"wide": 1.0, "medium": 0.62, "close": 0.40}      # how much of the plate a framing sees: a close shot on the whole plate let the character crops swamp the place
+
+SIMPLE_ACTION = "The subject is simply in the place, calm and plainly visible, doing nothing else."      # the last attempt of a shot nothing clean came out of: kind-neutral, because the subject may be a dog, a car or a product
 
 CHECK_ASK = ('The top strip of this image shows {n} reference subject picture(s), left to right: {names}. '
              'The picture BELOW the strip is one frame of a film that should show those same subjects. '
@@ -287,6 +293,7 @@ CUT_OFF = "the top of a subject is cut off by the top edge"
 PLACE_BAD = "the place does not match its plate"
 STRANGERS = "{n} stranger(s) in the frame"
 MISMATCH = "{name} does not match their reference"
+ASSET_BG = "the background is not plain"
 IDENTITY = (" does not match their reference", "stranger(s) in the frame")      # the two failures this whole path exists to prevent: the subject is not the subject, or somebody else is in the shot
 
 
@@ -315,6 +322,29 @@ def check_frame(cfg, refs, names, place, png, dst):
     same = o.get("same") if isinstance(o.get("same"), dict) else {}
     for nm in names:
         if same.get(nm) is False: bad.append(MISMATCH.format(name=nm))
+    return bad
+
+
+ASSET_ASK = ('This single picture should show one subject - a person, an animal, a vehicle, an object, whatever kind of thing it is - alone on a plain even background, nothing else in it. '
+             'Return JSON {{"how_many": how many subjects the picture shows, "plain": true when the background is plain and empty of everything else{m}}}.')
+ASSET_MATCH = ', "matches": true when that one subject is clearly this and has everything it names: {look}'
+# "how_many", not "subjects": the asset check is asked of one picture only, and it must never be confused with the photo question that returns a LIST of subjects.
+
+
+def check_asset(cfg, png, name, look=""):
+    """Is this asset usable as the reference every shot will copy? The problems found, [] when none. `look` is the words the director wrote for a DRAWN asset; a cropped one passes none,
+    because a crop is exact by definition and only its one clean edit is asked for "one subject, plain background". Like check_frame, a check that cannot run never fails a picture."""
+    ask = ASSET_ASK.format(m=ASSET_MATCH.format(look=look) if look else "")
+    try: o = json.loads(llm.ask_about_image(cfg["llm"], png, ask, max_tokens=200, json_mode=True))
+    except Exception: return []                                          # noqa: BLE001
+    if not isinstance(o, dict): return []
+    bad = []
+    k = o.get("how_many")
+    if isinstance(k, int) and not isinstance(k, bool):
+        if k > 1: bad.append(STRANGERS.format(n=k - 1))                  # a second subject in the asset IS the stranger failure, and cost() must weigh it the same way
+        elif k < 1: bad.append(MISMATCH.format(name=name))               # nothing in the picture to be the subject: as serious as the wrong subject
+    if o.get("plain") is False: bad.append(ASSET_BG)                     # a nit by cost(): a busy background is inherited by every shot but is not the wrong subject
+    if look and o.get("matches") is False: bad.append(MISMATCH.format(name=name))
     return bad
 
 
@@ -364,18 +394,30 @@ def draw(job, cfg, caps, source, plate_size):
     spec = source.assets; look = spec.get("look") or ""; clause = (cfg.get("policy") or {}).get("image_text", "")      # the no-text clause of the old path: every prompt posted below carries it
     n = job.read("plan.json")["count"]; kw, kh = keyframe_size(cfg, caps, job.state["request"])
     d = job.dir / "assets"; d.mkdir(exist_ok=True); render = 0.0
+    tries = max(1, int(e.get("asset_candidates", 3)))               # a drawn asset is the reference EVERY shot copies: one weak draw (a character without their robes or glasses) was built on seven times before anything looked at it
+    report = {"assets": []}                                              # the asset checks are kept beside the keyframe rows; result.json reads the numbered keys only
     progress.update(pictures_done=0, pictures_total=n)                   # the assets take minutes before the first keyframe: the live status says 0/N instead of "waiting" all that time
     paths = _crops(job, cfg, spec, d)                                    # 1 the photographed characters: ffmpeg only
 
     drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
     for a in [x for x in spec["characters"] if x["id"] in drawn]:
         if a.get("photo"): job.log(f"  asset {a['name']}: photo {a['photo']} could not be read; drawn instead")      # should not happen: the photos are in the job folder
-        pr = with_policy(CHAR_PROMPT.format(look=(a.get("look") or a["name"]).strip(" ."), name=a["name"], style=look), clause)
-        try:                                                             # one asset that cannot be drawn must not cost the whole video: the shots it is in are composed without it (ids below keep only what has a picture)
-            png, s = comfy.generate_image(base, c, pr, int(e["asset_width"]), int(e["asset_height"]), _seed(job, "char", a["id"])); render += s
-            p = d / f"char_{a['id']}.png"; p.write_bytes(png); paths[a["id"]] = p; job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s")
-        except (comfy.ComfyError, OSError) as ex:
-            job.log(f"  asset {a['name']}: could not be drawn ({str(ex)[:80]}); the shots they are in are composed without them")
+        words = (a.get("look") or a["name"]).strip(" .")
+        pr = with_policy(CHAR_PROMPT.format(look=words, name=a["name"], style=look), clause)
+        best = None
+        for k in range(tries):                                           # one asset that cannot be drawn must not cost the whole video: the shots it is in are composed without it (ids below keep only what has a picture)
+            try: png, s = comfy.generate_image(base, c, pr, int(e["asset_width"]), int(e["asset_height"]), _seed(job, "char", a["id"], *([k] if k else []))); render += s      # draw 1 keeps the seed it always had; a redraw is the same words with a new one
+            except (comfy.ComfyError, OSError) as ex:
+                job.log(f"  asset {a['name']}: could not be drawn ({str(ex)[:80]})" + ("" if best else "; the shots they are in are composed without them")); break
+            bad = check_asset(cfg, png, a["name"], words)                # checked against the words the DIRECTOR wrote for it, before a single shot is composed on it
+            report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": k + 1, "ok": not bad, "problems": bad})
+            job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s" + (f" (draw {k + 1})" if k else "") + (": clean" if not bad else ": " + "; ".join(bad)[:150] + (", drawn again" if k + 1 < tries else "")))
+            if best is None or cost(bad) < cost(best[1]): best = (png, bad, k + 1)
+            if not bad: break
+        if best is None: continue
+        p = d / f"char_{a['id']}.png"; p.write_bytes(best[0]); paths[a["id"]] = p
+        if best[1]: job.log(f"  asset {a['name']}: kept draw {best[2]} of {tries} with " + "; ".join(best[1])[:150])      # no draw was clean: the best one is still the reference, and the log says what is wrong with it
+        report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": best[2], "ok": not best[1], "problems": best[1], "kept": True})
     for pl in spec["places"]:
         pr = with_policy(PLATE_PROMPT.format(plate=pl["plate"], style=look), clause)
         try:                                                             # a plate that fails leaves its shots with no Picture 1: they are composed with the place in WORDS instead (compose_prompt), never abandoned
@@ -389,16 +431,29 @@ def draw(job, cfg, caps, source, plate_size):
         add = (a.get("add") or "").strip(" .")
         try:
             cw, ch = fit_size(*size_of(paths[a["id"]]), int(e["width"]) * int(e["height"]))      # the CROP's own aspect at the edit model's pixel count (~1 MP): the keyframe size squashed a standing subject into a landscape frame, and a drawn asset (portrait) and a cleaned one then looked nothing alike
-            png, s = comfy.edit_image(base, e, with_policy(clean_prompt(add), clause), [comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")], _seed(job, "clean", a["id"]), cw, ch, c["timeout"])
-            render += s; p = d / f"char_{a['id']}_clean.png"; p.write_bytes(png); paths[a["id"]] = p
-            job.log(f"  asset {a['name']}: background cleaned in {s:.1f}s" + (f", plus what the request adds ({add})" if add else ""))
+            raw = comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")
         except (comfy.ComfyError, OSError, subprocess.CalledProcessError) as ex:
-            job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the plain crop is used")
+            job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the plain crop is used"); continue
+        best = None
+        for k in range(tries):                                           # the crop itself is never redrawn - a redraw invents a different face - but its ONE edit may be done again: it is an edit of the same crop, not a new subject
+            try: png, s = comfy.edit_image(base, e, with_policy(clean_prompt(add), clause), [raw], _seed(job, "clean", a["id"], *([k] if k else [])), cw, ch, c["timeout"]); render += s
+            except (comfy.ComfyError, OSError) as ex:
+                job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]})" + ("" if best else "; the plain crop is used")); break
+            bad = check_asset(cfg, png, a["name"])                       # no words: cropping is exact, so only "one subject on a plain background" is asked of it
+            report["assets"].append({"asset": a["name"], "kind": "clean", "attempt": k + 1, "ok": not bad, "problems": bad})
+            job.log(f"  asset {a['name']}: background cleaned in {s:.1f}s" + (f" (edit {k + 1})" if k else "") + (f", plus what the request adds ({add})" if add else "")
+                    + ("" if not bad else ": " + "; ".join(bad)[:150] + (", edited again" if k + 1 < tries else "")))
+            if best is None or cost(bad) < cost(best[1]): best = (png, bad, k + 1)
+            if not bad: break
+        if best is None: continue
+        p = d / f"char_{a['id']}_clean.png"; p.write_bytes(best[0]); paths[a["id"]] = p
+        if best[1]: job.log(f"  asset {a['name']}: kept edit {best[2]} of {tries} with " + "; ".join(best[1])[:150])
+        report["assets"].append({"asset": a["name"], "kind": "clean", "attempt": best[2], "ok": not best[1], "problems": best[1], "kept": True})
 
     up = {k: comfy.upload(base, p.read_bytes(), f"{job.id[:24]}_{k}.png") for k, p in paths.items() if not k.startswith("place:")}      # the plates go up cropped to a framing, below; the job id keeps the shared box's input folder apart
     names = {a["id"]: a["name"] for a in spec["characters"]}; looks = {a["id"]: a.get("look") or "" for a in spec["characters"]}
     places = {p["id"]: p for p in spec["places"]}
-    report = {}
+    kept = {"clean": 0, "simplified": 0, "problems": 0}
     for i, x in source.items():
         f = x.get("film") or {}; pid = f.get("place") or (spec["places"][0]["id"] if spec["places"] else "")
         ids = [w for w in (f.get("who") or []) if w in paths][:MAX_IN_SHOT]; fr = f.get("framing", "medium")
@@ -423,10 +478,33 @@ def draw(job, cfg, caps, source, plate_size):
             if best is None or cost(bad) < cost(best[1]): best = (png, bad, a_i + 1)
             if not bad: break
         if best is None: raise comfy.ComfyError(f"no candidate of keyframe {i} could be composed")
-        (job.dir / "images" / f"{i:02d}.png").write_bytes(best[0])
-        if rows[-1]["attempt"] != best[2]: rows.append({"attempt": best[2], "ok": not best[1], "problems": best[1], "kept": True})      # result.json reads the last row: it must be the picture that was kept
+        png, bad, att = best
+        nc = len(rows); simple = None; tried = False                     # nc is the candidates REALLY rendered: the row repeated for the kept one made the log say "from 6 candidate(s)" of 5 (the shot that went out wrong on 2026-11-28)
+        if cost(bad)[0]:                                                 # EVERY candidate has an identity problem (not its reference, or a stranger). Most of those are several subjects confused with
+            sids = ids[:1]                                               # each other, so the last attempt keeps only the subject the director put first and asks for a plain action instead of this moment's
+            sslots = ([up[key]] if key in up else []) + [up[w] for w in sids]
+            if sslots:                                                   # with neither a plate nor a subject there is nothing to compose from, exactly as above
+                slabels = (["the place"] if key in up else []) + [subject_label(names[w], looks.get(w)) for w in sids]
+                sp = with_policy(compose_prompt(slabels, [names[w] for w in sids], SIMPLE_ACTION, fr, look, plate_words="" if key in up else place_name), clause)
+                try:
+                    spng, s = comfy.edit_image(base, e, sp, sslots, _seed(job, "key", i, "simple"), kw, kh, c["timeout"]); render += s
+                    sbad = check_frame(cfg, [paths[w] for w in sids], [names[w] for w in sids], place_name, spng, d / f"check{i:02d}_simple.png")
+                    rows.append({"attempt": len(rows) + 1, "ok": not sbad, "problems": sbad, "simplified": True}); tried = True
+                    if not sbad: simple = spng
+                    job.log(f"  keyframe {i}: every candidate had an identity problem; the simplified attempt ({len(sids)} subject(s), a plain action) is " + ("clean" if not sbad else "no better: " + "; ".join(sbad)[:120]))
+                except comfy.ComfyError as ex:
+                    rows.append({"attempt": len(rows) + 1, "ok": False, "problems": [str(ex)[:120]], "simplified": True}); tried = True; job.log(f"  keyframe {i}: the simplified attempt failed ({str(ex)[:80]})")
+        if simple is not None: png, bad, att = simple, [], rows[-1]["attempt"]
+        (job.dir / "images" / f"{i:02d}.png").write_bytes(png)
+        if bad or simple is not None:                                    # result.json reads the LAST row: it must be the picture that was kept, and say so when it was published with problems
+            if rows[-1]["attempt"] != att: rows.append({"attempt": att, "ok": not bad, "problems": bad})
+            rows[-1]["kept"] = True
+            if bad: rows[-1]["published_with_problems"] = True           # nothing clean was composed and this went out anyway: visible in verify.json afterwards, not only in the log
         report[str(i)] = rows
-        job.log(f"  keyframe {i}/{n} in {time.time() - t0:.1f}s from {len(rows)} candidate(s): " + ("clean" if not best[1] else "kept with " + "; ".join(best[1])[:150]))
+        kept["simplified" if simple is not None else ("problems" if bad else "clean")] += 1
+        job.log(f"  keyframe {i}/{n} in {time.time() - t0:.1f}s from {nc} candidate(s)" + (" + 1 simplified: " if tried else ": ")
+                + ("simplified to " + (", ".join(names[w] for w in ids[:1]) or "the place alone") if simple is not None else "clean" if not bad else "PUBLISHED WITH PROBLEMS: " + "; ".join(bad)[:150]))
         progress.update(pictures_done=i, pictures_total=n)
+    job.log(f"  {sum(kept.values())} keyframe(s): {kept['clean']} clean, {kept['simplified']} simplified, {kept['problems']} published with problems")
     job.write("verify.json", report)
     return render
