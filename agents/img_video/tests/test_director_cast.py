@@ -51,6 +51,41 @@ ONE = [{"id": "harry", "name": "Harry", "origin": "named", "role": "the lead", "
 TWO = ONE + [{"id": "ginny", "name": "Ginny", "origin": "implied", "role": "his girlfriend", "main": False}]
 
 
+class EverythingIsASubject(unittest.TestCase):
+    """The appearance the director fixes IS the subject's own words in every composed picture, so asking for it as a human body ("age and build, face and hair, clothes with their colors")
+    is how a dog came back described as a person. The ask names every kind and the writer picks the one its subject is."""
+    def decide_user(self, chars):
+        seen = {}
+        def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
+            seen["user"] = user
+            o = {"decisions": [{"detail": "d", "value": "v"}], "style": {"look": "anime", "palette": "warm", "lighting": "torch", "camera": "wide"},
+                 "cast": [{"id": x["id"], "appearance": "solid dark brown coat, floppy ears", "outfit": "solid dark brown coat"} for x in chars], "recurring": []}
+            assert check(o) is None, check(o)
+            return o
+        an = {"characters": chars, "rules": ["r"], "open_details": ["d"], "intent": "i", "kind": "story", "shot_list": [{"characters": [c["id"] for c in chars]}]}
+        with mock.patch.object(llm, "ask_json", fake): director.decide(CFG, {"query": "q"}, {"tone": "t"}, an, [])
+        return seen["user"]
+
+    def test_the_appearance_is_asked_for_by_what_the_subject_is_not_as_a_body(self):
+        u = self.decide_user([dict(ONE[0], kind="person", what="")])
+        for part in ("for a person: age and build, face and hair, clothes with their colors", "for an animal: the kind of animal",
+                     "for a vehicle, a product or any other thing: the kind of thing"): self.assertIn(part, u, part)
+        self.assertNotIn("characters: age and build", u)                                      # the old ask put the human body first, for every subject there is
+        for part in ("for an animal: coat color", "for a vehicle, a product or any other thing: color, shape or markings"):
+            self.assertIn(part, u, part)                                                      # two subjects together must differ in traits their KIND actually has
+
+    def test_a_photographed_subject_that_is_not_a_person_says_so_in_the_cast_it_is_written_around(self):
+        dog = {"id": "leo", "name": "Leo", "origin": "photo", "role": "the dog", "main": True, "photos": [1], "looks": {1: "brown coat"}, "kind": "animal", "what": "chocolate labrador"}
+        u = self.decide_user([dog, dict(ONE[0], kind="person", what="")])
+        self.assertIn('"is": "chocolate labrador"', u)                                        # the rest of the cast is written around a dog, not around a second person
+        self.assertNotIn('"is": "person"', u)                                                 # a subject with no photo has no known kind: nothing is asserted about it
+
+    def test_the_kind_of_a_subject_without_a_photo_is_not_known_here_so_the_ask_covers_every_kind(self):
+        self.assertEqual(director.appearance_ask(), director.appearance_ask())
+        look, differ = director.appearance_ask()
+        for k in director.KIND_LOOK: self.assertIn(director.KIND_LOOK[k], look); self.assertIn(director.KIND_DIFFER[k], differ)
+
+
 class CastTests(unittest.TestCase):
     def test_normalizing_the_models_answer(self):
         an = director._norm_cast({"characters": [{"name": "Harry Potter"}, "Ron", {"id": "harry_potter", "name": "dup"}, 7], "kind": "weird",

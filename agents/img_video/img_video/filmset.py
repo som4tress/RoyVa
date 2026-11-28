@@ -3,15 +3,18 @@ Videos only, switched by [director] assets; off (or no [edit] model configured) 
 
   ASSETS, made once before any shot is drawn:
     - a character the user attached a photo of is CROPPED out of that photo. NEVER redrawn: a redraw invented a different face, every time.
-    - a character with no photo is DRAWN once by Qwen-Image 2.1, alone, full body, on a plain light grey background.
-    - every place the shots use is DRAWN once, empty: "the plate".
-    - a cropped asset then gets ONE edit by Qwen-Image-Edit: plain grey background, empty hands, plus anything the REQUEST adds to that person
+    - a character with no photo is DRAWN once by Qwen-Image 2.1, alone and whole, on a plain light grey background.
+    - every place the FIRST n shots use is DRAWN once, empty of every subject: "the plate".
+    - a cropped asset then gets ONE edit by Qwen-Image-Edit, at the crop's own aspect: plain grey background, empty hands, plus anything the REQUEST adds to that subject
       ("wearing black leather gloves"). That one edit is how an addition reaches every shot, because every shot is composed from this picture.
+  EVERYTHING HERE IS A SUBJECT - a person, a dog, a car, a product - so no prompt below may describe one as a body: "from the chest up" and "everyone's head in frame" ask a dog or a car for
+  anatomy it has not got (the measured failure of the same shape: a dog once described as a person). A render that fails (an asset, a plate) is never fatal: its shots are composed without it, the place in words instead of a plate.
   KEYFRAMES: Qwen-Image-Edit 2511 composes each shot through TextEncodeQwenImageEditPlus, which labels the connected images "Picture 1/2/3".
     Picture 1 is the shot's plate, Pictures 2-3 the characters in the shot (at most two: three slots in all). The prompt NAMES each slot and never
     describes what it already shows - "Picture 1 is a race track" overrode the plate, "Picture 1 is the place" did not.
   CHECK: the shot's reference assets in a row ABOVE the candidate frame, stacked into ONE image (the vision model takes a single image), and one question:
-    is each character the same creature as its reference, how many strangers appear, does the place match, is a head cut off. Up to [edit] candidates; the best is kept.
+    is each subject the same thing as its reference, how many strangers appear, does the place match, is a subject cut off. Up to [edit] candidates; the best is kept,
+    and "best" weighs a subject that is not its reference, or a stranger, above any framing nit (the count alone ranked them level).
 
 Batched on purpose: all the Qwen-Image work (characters, plates) runs first, then all the Qwen-Image-Edit work (the one edit per crop, then the keyframes),
 because swapping the model on the 3090 costs about 40 s.
@@ -44,13 +47,13 @@ def on(cfg, req):
 # ---------------------------------------------------------------- what the director writes
 
 PLACES_CLAUSE = (", \"places\" (every place these shots happen in, as few as the piece really needs: [{\"id\": a short lowercase handle, \"name\": the place in a few words, "
-                 "\"plate\": the place with NOBODY in it, 40-70 words: ground, buildings or landscape, landmarks, what is near and far, the light and time of day}]; "
+                 "\"plate\": the place with NONE of the characters in it, whatever they are - no person, no animal, no vehicle, no object the piece is about - 40-70 words: ground, buildings or landscape, landmarks, what is near and far, the light and time of day}]; "
                  "each place is drawn once, empty, and every shot there is composed onto that one picture)")
 
 SHOT_PLACE = ("Every shot_list entry also has \"place\" (one of the place ids) and \"framing\" (\"wide\", \"medium\" or \"close\"). Keep the SAME place for several shots in a row and change place only when the piece "
-              "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a face smaller than a thumbnail cannot be drawn well. ")
+              "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a subject smaller than a thumbnail cannot be drawn well. ")
 
-ACTION_RULE = ("The scene's subject is this moment's ACTION only: what the characters are doing, where they stand and which way they face. Never their clothes and never the place - the picture is composed from "
+ACTION_RULE = ("The scene's subject is this moment's ACTION only: what the characters are doing, where they stand and which way they face. Never how they look (clothes, coat, paint, markings) and never the place - the picture is composed from "
                "their own pictures and from a picture of the place, so describing either one again overrides it. ")
 
 
@@ -93,13 +96,14 @@ def _rank(subs, j):
     return order.index(j - 1) + 1
 
 
-def assets(an, dec, look, subjects=()):
+def assets(an, dec, look, subjects=(), n=None):
     """The assets to make once, before any shot: one picture per character and one per place used. A character the user photographed carries which photo they are in and where they stand in it
     left to right (`subjects` = what each photo shows, from director.describe_photos), so the crop takes the right one, and `add` is only what the REQUEST adds to them - their photo already shows the rest,
-    and that addition is put on them by the one edit of the crop, which every shot then inherits. A character without a photo carries the look the director fixed for them."""
+    and that addition is put on them by the one edit of the crop, which every shot then inherits. A character without a photo carries the look the director fixed for them.
+    `n` is how many shots are really made: only the places those shots use get a plate."""
     stated = {c["id"]: (c.get("stated_look") or "").strip(" .") for c in (an.get("characters") or [])}
     inside = {c["id"]: (c.get("in") or []) for c in (an.get("characters") or [])}
-    used = {sh.get("place") for sh in (an.get("shot_list") or [])}
+    used = {sh.get("place") for sh in (an.get("shot_list") or [])[:n]}   # the FIRST n shots are the ones that get made: a place only a dropped shot used cost a whole plate render for nothing
     out = {"look": cut(" ".join(str(look or "").split()), LOOK_CHARS), "characters": [], "places": [p for p in (an.get("places") or []) if p["id"] in used]}
     for c in dec.get("cast") or []:
         a = {"id": c["id"], "name": cut(c["name"], NAME_CHARS)}
@@ -113,8 +117,8 @@ def assets(an, dec, look, subjects=()):
 
 # ---------------------------------------------------------------- the prompts (ported word for word: each one was measured against the alternatives)
 
-CHAR_PROMPT = "{look}. A single {name}, alone, full body, standing, on a plain light grey background, nothing else in the picture. {style}"
-PLATE_PROMPT = "{plate} Completely empty: no people and no animals anywhere. {style}"
+CHAR_PROMPT = "{look}. A single {name}, alone, the whole of it in view and nothing cut off, on a plain light grey background, nothing else in the picture. {style}"      # not "full body, standing": a car has no body and a dog does not stand like a person
+PLATE_PROMPT = "{plate} Completely empty of every subject: no people, no animals, no vehicles, nothing that a shot could be about. {style}"      # "no people and no animals" leaves a car or a product free to be drawn into its own plate
 CLEAN_PROMPT = ("Picture 1 shows one subject. Show that very same subject - whatever it is - alone and unchanged in every way, against a plain light grey background, evenly lit, "
                 "nothing else in the picture and nothing held. Never replace it with a different kind of subject.")      # naming a kind here turned a photo of a dog into a woman
 CLEAN_ADD = " The only change: {add}."
@@ -122,20 +126,23 @@ CLEAN_ADD = " The only change: {add}."
 BOXES_ASK = ('Locate every subject in this picture - whatever it is. Return JSON {{"boxes": [{{"name": "...", "box": [x1,y1,x2,y2]}}]}} with one box around the WHOLE of each subject, '
              'coordinates 0 to 1000. Name them left to right using these names if they fit: {names}.')
 
-FRAMING_WORDS = {"wide": "A wide shot: the characters are small in a broad view of the place.",
-                 "medium": "A medium shot: the characters from about the knees up.",
-                 "close": "A close shot: the characters from about the chest up, their faces clearly visible."}
+FRAMING_WORDS = {"wide": "A wide shot: the subjects are small in a broad view of the place.",      # kind-neutral on purpose: knees and chests belong to people, and the subject here may be a dog, a car or a product
+                 "medium": "A medium shot: the upper two thirds of each subject.",
+                 "close": "A close shot: the upper third of each subject fills the frame, its details clearly visible."}
 
 PLATE_KEEP = {"wide": 1.0, "medium": 0.62, "close": 0.40}      # how much of the plate a framing sees: a close shot on the whole plate let the character crops swamp the place
 
-CHECK_ASK = ('The top strip of this image shows {n} reference character picture(s), left to right: {names}. '
-             'The picture BELOW the strip is one frame of a film that should show those same characters. '
+CHECK_ASK = ('The top strip of this image shows {n} reference subject picture(s), left to right: {names}. '
+             'The picture BELOW the strip is one frame of a film that should show those same subjects. '
              'Answer about the frame below only. Return JSON '
-             '{{"same": {{{same}}}, "strangers": how many people, animals or characters appear in the frame that are NOT one of the references, '
+             '{{"same": {{{same}}}, "strangers": how many subjects appear in the frame that are NOT one of the references - people, animals, or anything of the same kind as a reference; '
+             'what belongs to the place itself (its buildings, furniture and plants) does not count, '
              '"place_ok": true when the setting of the frame is {place} (false when it is somewhere else), '
-             '"cut_off": true when a head is cut off by the top edge of the frame}}. '
-             'A character "same" is true only when it is clearly the same creature as its reference - same kind of animal or person, same colours and markings. '
+             '"cut_off": true when the top of a subject is cut off by the top edge of the frame}}. '
+             'A subject "same" is true only when it is clearly the same thing as its reference - the same kind of creature or object, same colours and markings. '
              'A rabbit drawn as a muscular human is NOT the same.')
+# The strangers question must mean any subject that is not a reference (a car or a product is a subject too), but NOT the place's own contents: counting the plate's benches and trees
+# would risk failing every candidate of every shot and burning five renders apiece on the shared box. A second car in a car video is still a stranger - it is the same kind as the reference.
 
 
 def subject_label(name, look):
@@ -145,24 +152,33 @@ def subject_label(name, look):
     return f"{name}, {look.rstrip('. ')}" if look else name
 
 
-def compose_prompt(labels, names, action, framing, look):
+def compose_prompt(labels, names, action, framing, look, plate_words=""):
     """The prompt that composes one shot. `labels` are the slots in Picture order, starting with the place: ["the place", "Leo", ...].
-    Every slot is NAMED and nothing in it is described: a slot described in words ("Picture 1 is a race track") overrode the picture connected to it, a slot merely named did not."""
+    Every slot is NAMED and nothing in it is described: a slot described in words ("Picture 1 is a race track") overrode the picture connected to it, a slot merely named did not.
+    `plate_words` is the place in WORDS and is set only when its plate could not be drawn: then there is no Picture 1 to point at, and no picture left for the words to override."""
     lines = " ".join(f"Picture {i} is {s}." for i, s in enumerate(labels, 1))
-    if not names:                                                        # a shot of the place alone (scenery): nobody to put into it
-        return f"{lines} Show this place exactly as it is - the same surroundings, the same time of day and the same light - with no people and no animals in it. {FRAMING_WORDS.get(framing, '')} {action} {look}".strip()
+    where = plate_words or "the place of Picture 1"
+    if not names:                                                        # a shot of the place alone (scenery): no subject to put into it
+        return f"{lines} Show {where} exactly as it is - the same surroundings, the same time of day and the same light - with no subject of any kind in it: no people, no animals, no vehicles. {FRAMING_WORDS.get(framing, '')} {action} {look}".strip()
     who = " and ".join(names)
-    return (f"{lines} Put {who} into the place of Picture 1 - exactly {len(names)} subject(s), nothing and nobody else. "
-            f"Keep the place of Picture 1 exactly as it is - the same surroundings, the same time of day and the same light fill the whole frame. "
+    keep = (f"The place is {plate_words}: the same surroundings, the same time of day and the same light fill the whole frame. " if plate_words else
+            "Keep the place of Picture 1 exactly as it is - the same surroundings, the same time of day and the same light fill the whole frame. ")
+    return (f"{lines} Put {who} into {where} - exactly {len(names)} subject(s), nothing and nobody else. ".lstrip() + keep +
             f"Keep each subject exactly as it looks in its own picture - the same kind of creature or thing, the same shape, markings and every detail of it - "
-            f"but relight it to match the light of Picture 1, and bring nothing from the background of its own picture. "
+            f"but relight it to match the light of {'Picture 1' if not plate_words else 'the place'}, and bring nothing from the background of its own picture. "
             f"Do not copy the pose of the subject pictures: pose each one as this shot says. "
-            f"{FRAMING_WORDS.get(framing, '')} {action} Everyone's head is fully inside the frame. {look}")
+            f"{FRAMING_WORDS.get(framing, '')} {action} The top of every subject is fully inside the frame. {look}")      # never "everyone's head": the subject may be a car
 
 
 def clean_prompt(add=""):
     """The ONE edit a cropped character gets: their photo's room off, their hands empty, and whatever the request adds to them put on - the only chance to add it, since every shot copies this picture."""
     return CLEAN_PROMPT + (CLEAN_ADD.format(add=add) if add else "")
+
+
+def with_policy(prompt, clause):
+    """The no-text clause ([policy] image_text) appended exactly as the old path appends it to every picture prompt (pipeline.py), down to the trailing "., " it strips first: measured 2026-11-16,
+    without it Qwen-Image writes garbled or Chinese labels onto diagram-like pictures. Every prompt this path posts goes through here; an empty clause changes nothing."""
+    return ", ".join(p for p in (str(prompt).strip().rstrip(". ,"), str(clause or "").strip()) if p)
 
 
 # ---------------------------------------------------------------- pictures on disk (ffmpeg; no GPU)
@@ -175,14 +191,31 @@ def size_of(p):
     return int(w), int(h)
 
 
-def crop(src, dst, box, pad=0.06):
-    """Cut one person out of the user's photo. `box` is [x1,y1,x2,y2] in 0-1000 as the vision model returns it, widened by `pad` so a tight box does not shave off hair or shoes."""
+MIN_BOX_AREA = 0.004      # 0.4% of the photo: smaller than that is not a subject but a model that answered in 0..1 (a silent 32x32 asset) or a stray box
+
+
+def box_01(box):
+    """One box the vision model returned, as (x1, y1, x2, y2) in 0..1 of the photo, or None when it is unusable. The model is asked for 0..1000 and mostly obeys, but it has answered
+    0..1 (which crops a 32x32 sliver in silence), it can swap the corners, and it can run past 1000 (an ffmpeg error nothing catches in _crops, which kills the job). Order, clamp, then judge the area."""
+    try: v = [float(x) for x in box]
+    except (TypeError, ValueError): return None
+    if len(v) != 4 or any(x != x for x in v): return None                # noqa: PLR0124  NaN compares false against itself
+    x1, x2 = sorted((v[0], v[2])); y1, y2 = sorted((v[1], v[3]))         # reversed corners: ordered, never dropped (dropping one shifts every later subject onto their neighbour's box)
+    x1, y1, x2, y2 = [min(1000.0, max(0.0, c)) / 1000.0 for c in (x1, y1, x2, y2)]
+    return None if (x2 - x1) * (y2 - y1) < MIN_BOX_AREA else (x1, y1, x2, y2)
+
+
+def crop(src, dst, box, pad=0.06, log=lambda m: None):
+    """Cut one subject out of the user's photo. `box` is [x1,y1,x2,y2] in 0-1000 as the vision model returns it, widened by `pad` so a tight box does not shave off ears, hair or a bumper.
+    An unusable box keeps the WHOLE photo as the asset: a wrong crop is worse than an uncropped one, and this path must never redraw a photographed subject."""
     pw, ph = size_of(src)
-    x1, y1, x2, y2 = [v / 1000.0 for v in box]
+    ok = box_01(box)
+    if ok is None: log(f"  the box {list(box)} is not a usable crop (out of range, reversed or far too small): the whole photo is used"); ok = (0.0, 0.0, 1.0, 1.0)
+    x1, y1, x2, y2 = ok
     dx, dy = (x2 - x1) * pad, (y2 - y1) * pad
     x1, y1, x2, y2 = max(0.0, x1 - dx), max(0.0, y1 - dy), min(1.0, x2 + dx), min(1.0, y2 + dy)
-    x, y = int(x1 * pw), int(y1 * ph)
-    w, h = max(32, int((x2 - x1) * pw)), max(32, int((y2 - y1) * ph))
+    w, h = min(pw, max(32, int((x2 - x1) * pw))), min(ph, max(32, int((y2 - y1) * ph)))
+    x, y = min(int(x1 * pw), pw - w), min(int(y1 * ph), ph - h)          # the rectangle is pushed back inside the photo: ffmpeg's crop filter fails the whole job on one that runs off the edge
     _sh(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"crop={w}:{h}:{x}:{y}", str(dst)])
     return [w, h]
 
@@ -217,16 +250,41 @@ def check_sheet(ref_paths, frame_png, dst):
     return dst
 
 
-def keyframe_size(cfg, caps, req):
-    """The size a keyframe is drawn at: the job's aspect at the [edit] pixel count (1328x744 for 16:9, which is what was measured), rounded to multiples of 8. The clip stage downscales it;
-    drawing at the clip size instead cost fine detail and nothing was saved (the edit model works at about 1 MP either way)."""
-    e = cfg["edit"]; w, h = caps["aspect"][req["aspect"]]
-    k = (int(e["width"]) * int(e["height"]) / float(w * h)) ** 0.5
+MAX_RATIO = 3.0      # NOT measured: a guard. Only 16:9 and its rotations have ever been rendered here, so a 1:7 crop is kept to a shape near the ones that are known to work
+
+
+def fit_size(w, h, px):
+    """`w`x`h` kept at ITS OWN aspect but scaled to about `px` pixels, rounded to multiples of 8. The aspect is squeezed back to MAX_RATIO first, so an extreme box cannot ask the box for a shape it has never drawn."""
+    w, h = max(1.0, float(w)), max(1.0, float(h))
+    if w / h > MAX_RATIO: h = w / MAX_RATIO
+    elif h / w > MAX_RATIO: w = h / MAX_RATIO
+    k = (float(px) / (w * h)) ** 0.5
     r8 = lambda x: max(256, int(round(x * k / 8)) * 8)
     return r8(w), r8(h)
 
 
+def keyframe_size(cfg, caps, req):
+    """The size a keyframe is drawn at: the job's aspect at the [edit] pixel count (1328x744 for 16:9, which is what was measured). The clip stage downscales it;
+    drawing at the clip size instead cost fine detail and nothing was saved (the edit model works at about 1 MP either way)."""
+    e = cfg["edit"]
+    return fit_size(*caps["aspect"][req["aspect"]], int(e["width"]) * int(e["height"]))
+
+
 # ---------------------------------------------------------------- the checker
+
+CUT_OFF = "the top of a subject is cut off by the top edge"
+PLACE_BAD = "the place does not match its plate"
+STRANGERS = "{n} stranger(s) in the frame"
+MISMATCH = "{name} does not match their reference"
+IDENTITY = (" does not match their reference", "stranger(s) in the frame")      # the two failures this whole path exists to prevent: the subject is not the subject, or somebody else is in the shot
+
+
+def cost(problems):
+    """How bad a candidate is, as (identity problems, all problems). Counting problems alone lets "one subject is not its reference" beat "the place is wrong plus something is cut off",
+    and a frame showing the wrong dog is unusable however well it is framed, while a framing nit is a nit."""
+    heavy = sum(1 for p in problems if any(s in p for s in IDENTITY))
+    return heavy, len(problems)
+
 
 def check_frame(cfg, refs, names, place, png, dst):
     """Is this candidate frame usable? Returns the problems found, [] when none. A check that cannot run (ffmpeg, the model, an unreadable answer) never fails a picture: it returns no problems,
@@ -239,13 +297,13 @@ def check_frame(cfg, refs, names, place, png, dst):
     except Exception: return []                                          # noqa: BLE001
     if not isinstance(o, dict): return []
     bad = []
-    if o.get("place_ok") is False: bad.append("the place does not match its plate")
-    if o.get("cut_off") is True: bad.append("a head is cut off by the top edge")
+    if o.get("place_ok") is False: bad.append(PLACE_BAD)
+    if o.get("cut_off") is True: bad.append(CUT_OFF)
     st = o.get("strangers")
-    if isinstance(st, int) and not isinstance(st, bool) and st > 0: bad.append(f"{st} stranger(s) in the frame")
+    if isinstance(st, int) and not isinstance(st, bool) and st > 0: bad.append(STRANGERS.format(n=st))
     same = o.get("same") if isinstance(o.get("same"), dict) else {}
     for nm in names:
-        if same.get(nm) is False: bad.append(f"{nm} does not match their reference")
+        if same.get(nm) is False: bad.append(MISMATCH.format(name=nm))
     return bad
 
 
@@ -255,13 +313,13 @@ def _seed(job, *parts): return int(fingerprint([job.id, *parts]), 16) % 2**31
 
 
 def _boxes(cfg, photo, names, log):
-    """Where each person is in the user's photo, left to right, as the local vision model sees them. [] when it cannot say: the character then keeps their whole photo as their asset (never a redraw)."""
+    """Where each subject is in the user's photo, left to right, as the local vision model sees them. [] when it cannot say: the subject then keeps their whole photo as their asset (never a redraw)."""
     try:
-        o = json.loads(llm.ask_about_image(cfg["llm"], photo.read_bytes(), BOXES_ASK.format(names=", ".join(names) or "the people in it"), max_tokens=300, json_mode=True))
+        o = json.loads(llm.ask_about_image(cfg["llm"], photo.read_bytes(), BOXES_ASK.format(names=", ".join(names) or "the subjects in it"), max_tokens=300, json_mode=True))
         boxes = [b for b in (o.get("boxes") or []) if isinstance(b, dict) and isinstance(b.get("box"), list) and len(b["box"]) == 4 and all(isinstance(v, (int, float)) for v in b["box"])]
     except Exception as e:                                               # noqa: BLE001
-        log(f"  could not find the people in photo {photo.name} ({str(e)[:80]}): the whole photo is used"); return []
-    boxes.sort(key=lambda b: b["box"][0])
+        log(f"  could not find the subjects in photo {photo.name} ({str(e)[:80]}): the whole photo is used"); return []
+    boxes.sort(key=lambda b: min(b["box"][0], b["box"][2]))              # by the LEFT edge whichever corner the model put first: a reversed box sorted by its right edge put the wrong subject on the wrong character
     return boxes
 
 
@@ -276,10 +334,13 @@ def _crops(job, cfg, spec, d):
         boxes = _boxes(cfg, photos[k - 1], [a["name"] for a in who], job.log)
         for a in who:
             p = d / f"char_{a['id']}.png"; i = int(a.get("person", 1)) - 1
-            if 0 <= i < len(boxes):
-                px = crop(photos[k - 1], p, boxes[i]["box"]); job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px), never redrawn")
-            else:
-                p = photos[k - 1]; job.log(f"  asset {a['name']}: photo {k} used whole (no box for person {i + 1} of it)")
+            try:
+                if 0 <= i < len(boxes):
+                    px = crop(photos[k - 1], p, boxes[i]["box"], log=job.log); job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px), never redrawn")
+                else:
+                    p = photos[k - 1]; job.log(f"  asset {a['name']}: photo {k} used whole (no box for subject {i + 1} of it)")
+            except (subprocess.CalledProcessError, OSError, ValueError) as ex:      # ffmpeg said no: the photo itself is still a perfectly good asset, and the job goes on
+                p = photos[k - 1]; job.log(f"  asset {a['name']}: the crop of photo {k} failed ({str(ex)[:80]}); the whole photo is used")
             out[a["id"]] = p
     return out
 
@@ -289,7 +350,7 @@ def draw(job, cfg, caps, source, plate_size):
     Returns the seconds the 3090 spent rendering. Called with the GPU lock already held."""
     base, c, e = cfg["comfy"]["url"], cfg["comfy"], cfg["edit"]
     comfy.edit_preflight(base, e)                                        # before a single asset is made: a missing edit model would otherwise surface only after all of them
-    spec = source.assets; look = spec.get("look") or ""
+    spec = source.assets; look = spec.get("look") or ""; clause = (cfg.get("policy") or {}).get("image_text", "")      # the no-text clause of the old path: every prompt posted below carries it
     n = job.read("plan.json")["count"]; kw, kh = keyframe_size(cfg, caps, job.state["request"])
     d = job.dir / "assets"; d.mkdir(exist_ok=True); render = 0.0
     progress.update(pictures_done=0, pictures_total=n)                   # the assets take minutes before the first keyframe: the live status says 0/N instead of "waiting" all that time
@@ -298,22 +359,29 @@ def draw(job, cfg, caps, source, plate_size):
     drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
     for a in [x for x in spec["characters"] if x["id"] in drawn]:
         if a.get("photo"): job.log(f"  asset {a['name']}: photo {a['photo']} could not be read; drawn instead")      # should not happen: the photos are in the job folder
-        pr = CHAR_PROMPT.format(look=(a.get("look") or a["name"]).strip(" ."), name=a["name"], style=look)
-        png, s = comfy.generate_image(base, c, pr, int(e["asset_width"]), int(e["asset_height"]), _seed(job, "char", a["id"])); render += s
-        p = d / f"char_{a['id']}.png"; p.write_bytes(png); paths[a["id"]] = p; job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s")
+        pr = with_policy(CHAR_PROMPT.format(look=(a.get("look") or a["name"]).strip(" ."), name=a["name"], style=look), clause)
+        try:                                                             # one asset that cannot be drawn must not cost the whole video: the shots it is in are composed without it (ids below keep only what has a picture)
+            png, s = comfy.generate_image(base, c, pr, int(e["asset_width"]), int(e["asset_height"]), _seed(job, "char", a["id"])); render += s
+            p = d / f"char_{a['id']}.png"; p.write_bytes(png); paths[a["id"]] = p; job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s")
+        except (comfy.ComfyError, OSError) as ex:
+            job.log(f"  asset {a['name']}: could not be drawn ({str(ex)[:80]}); the shots they are in are composed without them")
     for pl in spec["places"]:
-        pr = PLATE_PROMPT.format(plate=pl["plate"], style=look)
-        png, s = comfy.generate_image(base, c, pr, *plate_size, _seed(job, "plate", pl["id"])); render += s
-        p = d / f"plate_{pl['id']}.png"; p.write_bytes(png); paths[f"place:{pl['id']}"] = p; job.log(f"  plate {pl['name']}: drawn empty in {s:.1f}s")
+        pr = with_policy(PLATE_PROMPT.format(plate=pl["plate"], style=look), clause)
+        try:                                                             # a plate that fails leaves its shots with no Picture 1: they are composed with the place in WORDS instead (compose_prompt), never abandoned
+            png, s = comfy.generate_image(base, c, pr, *plate_size, _seed(job, "plate", pl["id"])); render += s
+            p = d / f"plate_{pl['id']}.png"; p.write_bytes(png); paths[f"place:{pl['id']}"] = p; job.log(f"  plate {pl['name']}: drawn empty in {s:.1f}s")
+        except (comfy.ComfyError, OSError) as ex:
+            job.log(f"  plate {pl['name']}: could not be drawn ({str(ex)[:80]}); its shots name the place in words instead")
 
     for a in spec["characters"]:                                         # 3 all the Qwen-Image-Edit work: the one edit of each crop, then the keyframes
         if a["id"] not in paths or a["id"] in drawn: continue
         add = (a.get("add") or "").strip(" .")
         try:
-            png, s = comfy.edit_image(base, e, clean_prompt(add), [comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")], _seed(job, "clean", a["id"]), kw, kh, c["timeout"])      # at the keyframe size: this picture is what every shot copies, and a small one loses the face and the hands
+            cw, ch = fit_size(*size_of(paths[a["id"]]), int(e["width"]) * int(e["height"]))      # the CROP's own aspect at the edit model's pixel count (~1 MP): the keyframe size squashed a standing subject into a landscape frame, and a drawn asset (portrait) and a cleaned one then looked nothing alike
+            png, s = comfy.edit_image(base, e, with_policy(clean_prompt(add), clause), [comfy.upload(base, paths[a["id"]].read_bytes(), f"{job.id[:24]}_raw_{a['id']}.png")], _seed(job, "clean", a["id"]), cw, ch, c["timeout"])
             render += s; p = d / f"char_{a['id']}_clean.png"; p.write_bytes(png); paths[a["id"]] = p
             job.log(f"  asset {a['name']}: background cleaned in {s:.1f}s" + (f", plus what the request adds ({add})" if add else ""))
-        except (comfy.ComfyError, OSError) as ex:
+        except (comfy.ComfyError, OSError, subprocess.CalledProcessError) as ex:
             job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]}); the plain crop is used")
 
     up = {k: comfy.upload(base, p.read_bytes(), f"{job.id[:24]}_{k}.png") for k, p in paths.items() if not k.startswith("place:")}      # the plates go up cropped to a framing, below; the job id keeps the shared box's input folder apart
@@ -327,18 +395,21 @@ def draw(job, cfg, caps, source, plate_size):
         if key not in up and f"place:{pid}" in paths:                    # one cropped plate per (place, framing), made and uploaded once
             pp = plate_for(paths[f"place:{pid}"], d / f"plate_{pid}_{fr}.png", fr)
             up[key] = comfy.upload(base, pp.read_bytes(), f"{job.id[:24]}_plate_{pid}_{fr}.png")
-        slots = ([up[key]] if key in up else []) + [up[w] for w in ids]
-        prompt = compose_prompt(["the place"] + [subject_label(names[w], looks.get(w)) for w in ids], [names[w] for w in ids], f.get("action", ""), fr, look)
-        refs = [paths[w] for w in ids]; place_name = (places.get(pid) or {}).get("name", "")
+        place_name = (places.get(pid) or {}).get("name", "")
+        slots, labels = ([up[key]], ["the place"]) if key in up else ([], [])      # built from ONE list: labels that always started with "the place" named a character the place whenever a plate was missing, and shifted every subject a slot
+        for w in ids: slots.append(up[w]); labels.append(subject_label(names[w], looks.get(w)))
+        if not slots: raise comfy.ComfyError(f"keyframe {i} has neither a plate nor a subject to compose from")      # nothing to connect: an edit graph with no pictures is not a composition
+        prompt = with_policy(compose_prompt(labels, [names[w] for w in ids], f.get("action", ""), fr, look, plate_words="" if key in up else place_name), clause)
+        refs = [paths[w] for w in ids]
         rows = []; best = None; t0 = time.time()
         for a_i in range(max(1, int(e.get("candidates", 5)))):
             try: png, s = comfy.edit_image(base, e, prompt, slots, _seed(job, "key", i, a_i), kw, kh, c["timeout"])
             except comfy.ComfyError as ex:
                 rows.append({"attempt": a_i + 1, "ok": False, "problems": [str(ex)[:120]]}); job.log(f"  keyframe {i}: candidate {a_i + 1} failed ({str(ex)[:80]})"); continue
             render += s; t1 = time.time()
-            bad = check_frame(cfg, refs, [names[w] for w in ids], place_name, png, d / f"check{i:02d}.png")
+            bad = check_frame(cfg, refs, [names[w] for w in ids], place_name, png, d / f"check{i:02d}_{a_i + 1}.png")      # one sheet per CANDIDATE: one per shot overwrote itself and the evidence for every rejected frame was gone
             rows.append({"attempt": a_i + 1, "ok": not bad, "problems": bad, "check_secs": round(time.time() - t1, 1)})
-            if best is None or len(bad) < len(best[1]): best = (png, bad, a_i + 1)
+            if best is None or cost(bad) < cost(best[1]): best = (png, bad, a_i + 1)
             if not bad: break
         if best is None: raise comfy.ComfyError(f"no candidate of keyframe {i} could be composed")
         (job.dir / "images" / f"{i:02d}.png").write_bytes(best[0])

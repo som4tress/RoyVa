@@ -426,10 +426,26 @@ def with_outfit(text, outfit, cc):
     return ", ".join(x for x in (compose.cut_items(rest, max(10, cc - len(keep) - 2)) if rest else "", keep) if x)
 
 
+KIND_WORD = {"person": "a person", "animal": "an animal", "object": "a vehicle, a product or any other thing"}
+KIND_LOOK = {"person": "age and build, face and hair, clothes with their colors",
+             "animal": "the kind of animal, its size, the color and markings of its coat, its ears, tail and face",
+             "object": "the kind of thing, its make or model and its shape, its color, finish and markings"}
+KIND_DIFFER = {"person": "hair color, clothing color, build or headwear", "animal": "coat color, markings or size", "object": "color, shape or markings"}
+
+
+def appearance_ask():
+    """How to ask for a subject's fixed appearance, and how two subjects must differ - by the KIND of subject, never as a body. This phrase becomes the subject's own words in every composed
+    picture, so "age and build, face and hair, clothes with their colors" is how a dog came back described as a person. The kind cannot be read off the cast here: _norm_cast takes it from the
+    photo a subject was found in and defaults to "person", and the subjects this is asked for are exactly the ones with no photo. So the menu names every kind and the writer picks the one its subject IS."""
+    return ("what it IS and then " + "; ".join(f"for {KIND_WORD[k]}: {KIND_LOOK[k]}" for k in KIND_LOOK),
+            "; ".join(f"for {KIND_WORD[k]}: {KIND_DIFFER[k]}" for k in KIND_DIFFER))
+
+
 def decide(cfg, req, p, an, res, log=None):
     style_cap = int(cfg["limits"]["image_prompt_chars"] * (cfg.get("director") or {}).get("style_share", 0.25)); style_words = style_cap // 10
     chars = an.get("characters") or []; cc = char_cap(cfg, an)
     asked = [c for c in chars if c["origin"] != "photo"]                  # a subject with a photo is not written by the model: its look is what the request states plus what its photo shows
+    look_ask, differ_ask = appearance_ask()
     no_outfit_asked = []                                                  # a missing outfit is asked for once; after that the answer stands (the writer is never failed over it)
     def check(o):
         if not isinstance(o.get("decisions"), list) or not o["decisions"]: return "decisions must be a non-empty list"
@@ -447,11 +463,11 @@ def decide(cfg, req, p, an, res, log=None):
         return None
     o = llm.ask_json(cfg["llm"], "You are the director fixing every open detail before the pictures are drawn, so nothing is left for the picture model to guess.",
         f"Request: {req['query']}\nTone: {p['tone']}\nKind: {an.get('kind', 'explainer')}\nIntent: {an['intent']}\nRules every picture must obey: {json.dumps(an['rules'], ensure_ascii=False)}\nOpen details: {json.dumps(an['open_details'], ensure_ascii=False)}\n"
-        + (f"Characters: {json.dumps([{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')} for c in chars], ensure_ascii=False)}\n" if chars else "")
+        + (f"Characters: {json.dumps([{**{k: c[k] for k in ('id', 'name', 'origin', 'role', 'main')}, **({'is': c.get('what') or c['kind']} if c.get('kind') in ('animal', 'object') else {})} for c in chars], ensure_ascii=False)}\n" if chars else "")      # what a photographed subject IS, when its photo said it is not a person: the rest of the cast is then written around a dog, not around another person
         + (f"Characters who speak (their gender is fixed by their voice; write them as that gender): {json.dumps([{'id': x['character'], 'gender': x['gender']} for x in an.get('narrators') or [] if x.get('character')], ensure_ascii=False)}\n" if any(x.get("character") for x in an.get("narrators") or []) else "") + "\n"
         "Return JSON: {\"decisions\": [{\"detail\": ..., \"value\": a concrete choice (exact colors, positions, directions)}] for EVERY open detail, "
         "\"style\": (the four fields together at most " + str(style_words) + " words, no color codes) {\"look\": one phrase for a single consistent look for ALL pictures that fits the request and tone (photographic realism, a rendering technique, an illustration style: whatever fits), \"palette\": ..., \"lighting\": ..., \"camera\": ...}, "
-        + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: age and build, face and hair, clothes with their colors, one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits such as hair color, clothing color, build or headwear, \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
+        + ("\"cast\": [one entry for each character whose origin is not \"photo\" (the others get their look from their photos): {\"id\": the character's id, \"appearance\": what they look like in EVERY picture, as one fixed phrase of at most " + str(cc) + " characters: " + look_ask + ", and one distinctive detail (never what they do, hold or where they are: that changes from picture to picture); follow the request closely and add nothing it does not call for; concrete and visual, in the look of the style; for a well-known character use their well-known features; characters who appear together must differ clearly in at least two visible traits (" + differ_ask + "), \"outfit\": the clothes they wear with their colors (for an animal, a vehicle or an object: its colors and markings), which is also part of the appearance}], " if asked else "")
         + "\"recurring\": [fixed appearance of every object that appears in more than one shot; empty if none]}", temperature=0.4, max_tokens=3000, check=check)
     o["style"] = fit_style(cfg, o["style"], style_cap, log)
     by_id = {str(c.get("id")): c for c in (o.get("cast") or []) if isinstance(c, dict)}
@@ -800,7 +816,7 @@ def _direct(job, cfg, caps, feed):
     dec = decide(cfg, req, p, an, res, job.log); job.log(f"  decided {len(dec['decisions'])} details; style: {dec['style']['look'][:70]}")
     for c in dec["cast"]: job.log(f"  cast {c['name']}: {c['appearance']}")
     fs = filmset.on(cfg, req) and bool(an.get("places"))                 # the asset path replaces portraits, clean references and the fixed set: every character and every place already gets its own picture
-    spec = filmset.assets(an, dec, dec["style"]["look"], describe_photos(job, cfg, req.get("query", "")) if req.get("references") else []) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
+    spec = filmset.assets(an, dec, dec["style"]["look"], describe_photos(job, cfg, req.get("query", "")) if req.get("references") else [], n) if fs else None      # only the look: the palette and the lighting would fight "keep the place of Picture 1 exactly as it is"
     if spec:
         job.log("  assets to make once, before any shot: " + ", ".join(f"{a['name']} ({'cropped from photo ' + str(a['photo']) if a.get('photo') else 'drawn'})" for a in spec["characters"])
                 + (" | plates: " + ", ".join(p["name"] for p in spec["places"]) if spec["places"] else ""))

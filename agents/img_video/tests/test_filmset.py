@@ -26,6 +26,7 @@ PHOTO_CHAR = {"id": "hus", "name": "Husband", "origin": "named", "role": "the dr
 DRAWN_CHAR = {"id": "pal", "name": "Pal", "origin": "invented", "role": "the mechanic"}
 LOOKS = {"hus": "bearded man, white shirt", "pal": "tall woman, red overalls"}
 ACTION = "The two stand side by side, talking, facing the camera"
+CLAUSE = CFG["policy"]["image_text"]      # [policy] image_text, appended to every picture prompt this path posts
 SOLO = json.dumps({"subjects": [{"at": "only", "look": "bearded man, white shirt"}]})
 BOXES = json.dumps({"boxes": [{"name": "Husband", "box": [100, 100, 500, 900]}]})
 
@@ -82,7 +83,7 @@ def vision(photo=SOLO, boxes=BOXES, checks=None):
     def ask(c, png, text, temperature=0.1, max_tokens=700, json_mode=False):
         asked.append(text)
         if "Locate every subject" in text: return boxes
-        if "reference character picture" in text: return seq.pop(0) if len(seq) > 1 else (seq[0] if seq else good_check(["Husband", "Pal"]))
+        if "reference subject picture" in text: return seq.pop(0) if len(seq) > 1 else (seq[0] if seq else good_check(["Husband", "Pal"]))
         return photo
     ask.asked = asked
     return ask
@@ -108,12 +109,19 @@ def run_director(characters, shot_chars, cfg=None, photo=True, subjects=SOLO, **
     return job, job.read("items.json"), msgs
 
 
-def run_pictures(job, cfg=None, checks=None, boxes=BOXES):
-    """The picture stage with the 3090 mocked at comfy.run, so the real graphs (and the real prompts in them) are what the test sees."""
+def prompt_of(wf):
+    return next((str(n["inputs"].get("prompt") or "") for n in wf.values() if str(n.get("class_type", "")).startswith("TextEncodeQwenImage") and n["inputs"].get("prompt")), "")
+
+
+def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None):
+    """The picture stage with the 3090 mocked at comfy.run, so the real graphs (and the real prompts in them) are what the test sees.
+    `fail` is a test on the graph's prompt: the box refuses that render, which is how a dead asset or a dead plate is played back."""
     graphs, uploads = [], []
 
     def run(base, wf, timeout=600, poll=1.0):
-        graphs.append(wf); return png_bytes(COLORS[len(graphs) % len(COLORS)])
+        graphs.append(wf)
+        if fail and fail(prompt_of(wf)): raise comfy.ComfyError("the box refused this one")
+        return png_bytes(COLORS[len(graphs) % len(COLORS)])
     look = vision(boxes=boxes, checks=checks)
     with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "edit_preflight"), \
          mock.patch.object(comfy, "run", side_effect=run), mock.patch.object(comfy, "upload", side_effect=lambda base, data, name: uploads.append((name, data)) or name), \
@@ -192,16 +200,18 @@ class AssetsAreMadeOnce(unittest.TestCase):
         self.assertEqual(len(clean), 1)                                                         # ONE edit, before any shot: every shot then inherits the addition
         self.assertIn(GLOVES, clean[0]); self.assertIn("plain light grey background", clean[0]); self.assertIn("nothing held", clean[0])
         g = next(g for g in r["graphs"] if any(str(n["inputs"].get("prompt", "")).startswith("Picture 1 shows one subject.") for n in g.values()))
-        self.assertEqual((g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]), (1328, 744))          # the picture every shot copies: drawn at the keyframe size, not at the asset size
+        self.assertEqual((g["5"]["inputs"]["width"], g["5"]["inputs"]["height"]), (576, 1720))          # the CROP's own aspect (89x268) at the edit model's ~1 MP: the keyframe size squashed a standing subject into a landscape frame
+        self.assertAlmostEqual(576 * 1720 / (CFG["edit"]["width"] * CFG["edit"]["height"]), 1.0, delta=0.02)
         self.assertTrue(all(GLOVES not in p for p in r["t2i"]))
 
     def test_a_character_without_a_photo_is_drawn_alone_and_every_place_is_drawn_empty(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
         r = run_pictures(job)
         pal = next(p for p in r["t2i"] if "Pal" in p)
-        self.assertIn("alone, full body", pal); self.assertIn("plain light grey background", pal); self.assertTrue(pal.endswith("anime"))
+        self.assertIn("alone, the whole of it in view and nothing cut off", pal); self.assertIn("plain light grey background", pal)      # never "full body, standing": a car has no body
+        self.assertIn("anime", pal)
         plate = next(p for p in r["t2i"] if "grandstands" in p)
-        self.assertIn("Completely empty: no people and no animals anywhere.", plate)
+        self.assertIn("Completely empty of every subject: no people, no animals, no vehicles", plate)      # a car subject was drawn into its own plate by "no people and no animals"
         self.assertEqual(len(r["t2i"]), 2)                                                      # one drawn character, one plate: nothing is made twice
 
     def test_all_the_qwen_image_work_runs_before_all_the_edit_work_because_a_model_swap_costs_40_s(self):
@@ -269,12 +279,13 @@ class TheComposePrompt(unittest.TestCase):
         built = [filmset.PLATE_PROMPT.format(plate=an["places"][0]["plate"], style=spec["look"]),
                  filmset.CHAR_PROMPT.format(look=spec["characters"][1]["look"], name=nms[1], style=spec["look"]),
                  filmset.clean_prompt(spec["characters"][0]["add"]),
-                 filmset.compose_prompt(["the place"] + nms, nms, film["action"], film["framing"], spec["look"])]
-        for p in built: self.assertLessEqual(len(p), filmset.PROMPT_CEILING, f"{len(p)}: {p[:60]}")
+                 filmset.compose_prompt(["the place"] + nms, nms, film["action"], film["framing"], spec["look"]),
+                 filmset.compose_prompt(nms, nms, film["action"], film["framing"], spec["look"], plate_words="a place " * 10)]      # the no-plate form, which names the place in words as well
+        for p in built: self.assertLessEqual(len(filmset.with_policy(p, CLAUSE)), filmset.PROMPT_CEILING, f"{len(p)}: {p[:60]}")      # what is POSTED: the no-text clause is on the end of every one of them
 
     def test_a_shot_with_nobody_in_it_keeps_the_place_and_asks_for_no_one(self):
         p = filmset.compose_prompt(["the place"], [], "wind moves the grass", "wide", "anime")
-        self.assertTrue(p.startswith("Picture 1 is the place.")); self.assertIn("no people and no animals", p); self.assertNotIn("Put  into", p)
+        self.assertTrue(p.startswith("Picture 1 is the place.")); self.assertIn("no subject of any kind in it", p); self.assertNotIn("Put  into", p)
 
 
 class TheCheck(unittest.TestCase):
@@ -306,10 +317,13 @@ class TheCheck(unittest.TestCase):
     def test_the_question_puts_the_references_above_the_frame_and_asks_about_the_frame_only(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
         r = run_pictures(job)
-        ask = next(a for a in r["asked"] if "reference character picture" in a)
-        self.assertIn("The top strip of this image shows 2 reference character picture(s), left to right: Husband, Pal.", ask)
+        ask = next(a for a in r["asked"] if "reference subject picture" in a)
+        self.assertIn("The top strip of this image shows 2 reference subject picture(s), left to right: Husband, Pal.", ask)
         self.assertIn("Answer about the frame below only", ask); self.assertIn('"Husband": true or false', ask); self.assertIn("the setting of the frame is the race track", ask)
-        self.assertIn("same creature as its reference", ask)
+        self.assertIn("the same kind of creature or object", ask)                                       # a reference may be a car: "the same creature" asked about nothing a car has
+        self.assertIn("people, animals, or anything of the same kind as a reference", ask)              # a stranger is any SUBJECT that is not a reference...
+        self.assertIn("what belongs to the place itself", ask)                                          # ...but the plate's own cars and benches are not strangers, or every candidate fails
+        self.assertIn("the top of a subject is cut off by the top edge", ask)                           # never "a head": the subject may be a dog or a product
 
     def test_a_checker_that_cannot_run_never_throws_a_picture_away(self):
         with tempfile.TemporaryDirectory() as d:
@@ -340,6 +354,154 @@ class ThePlateFollowsTheFraming(unittest.TestCase):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus"], ["hus"]])
         run_pictures(job)
         self.assertEqual(sorted(p.name for p in (job.dir / "images").iterdir()), ["01.png", "02.png"])
+
+
+class EveryPromptCarriesTheNoTextClause(unittest.TestCase):
+    """[policy] image_text is appended to every prompt of the old path (measured 2026-11-16: without it the picture model writes garbled or Chinese signage onto signs, shirts and dashboards).
+    The asset path posted four kinds of prompt and none of them carried it."""
+    def test_the_plate_the_drawn_character_the_clean_edit_and_the_compose_prompt_all_carry_it(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job)
+        for p in r["t2i"] + r["edit"]:
+            self.assertTrue(p.endswith(", " + CLAUSE), p[-60:]); self.assertNotIn("., " + CLAUSE, p)      # the old path strips the trailing "." first, and so does this one
+        self.assertEqual(len([p for p in r["t2i"] if "Pal" in p]), 1)                         # the drawn character...
+        self.assertEqual(len([p for p in r["t2i"] if "grandstands" in p]), 1)                 # ...the plate...
+        self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 shows one subject.")]), 1)      # ...the one clean edit...
+        self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 is the place.")]), 1)           # ...and the compose prompt
+
+    def test_an_empty_clause_leaves_the_prompts_exactly_as_they_were(self):
+        off = copy.deepcopy(CFG); off["policy"] = dict(off["policy"], image_text="")
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]], cfg=off)
+        r = run_pictures(job, cfg=off)
+        for p in r["t2i"] + r["edit"]: self.assertFalse(p.endswith(",") or p.endswith(", "), p[-40:])
+        self.assertTrue(next(p for p in r["t2i"] if "Pal" in p).endswith("anime"))
+        self.assertEqual(filmset.with_policy("a prompt", ""), "a prompt")
+
+
+class NoPromptAssumesTheSubjectIsAPerson(unittest.TestCase):
+    """Everything is a SUBJECT: a person, a dog, a car, a product. Human anatomy in a prompt is how a dog was framed "from the chest up" and a car was asked to keep its head in frame."""
+    BODY = ("from about the knees up", "from the chest up", "their faces clearly visible", "Everyone's head", "full body, standing", "no people and no animals anywhere", "a head is cut off")
+
+    def test_no_prompt_the_stage_posts_talks_about_a_body(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]], framings=["medium", "close"])
+        r = run_pictures(job)
+        for p in r["t2i"] + r["edit"] + r["asked"]:
+            for w in self.BODY: self.assertNotIn(w, p, w)
+
+    def test_each_framing_still_says_how_much_of_the_subject_is_seen(self):
+        self.assertIn("broad view of the place", filmset.FRAMING_WORDS["wide"])
+        self.assertIn("upper two thirds of each subject", filmset.FRAMING_WORDS["medium"])
+        self.assertIn("details clearly visible", filmset.FRAMING_WORDS["close"])              # a close shot is still the shot that shows detail
+        p = filmset.compose_prompt(["the place", "Leo"], ["Leo"], "a", "close", "")
+        self.assertIn("The top of every subject is fully inside the frame.", p)
+
+
+class WhenAnAssetCannotBeDrawn(unittest.TestCase):
+    """One failed render must not cost the whole video: the clean edit was wrapped, the character draw and the plate draw were not, so a single ComfyUI hiccup killed every shot that came after."""
+    def test_a_character_that_cannot_be_drawn_is_left_out_of_their_shots_and_the_video_is_finished(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
+        r = run_pictures(job, fail=lambda p: "Pal" in p and "Picture" not in p)
+        self.assertEqual(sorted(p.name for p in (job.dir / "images").iterdir()), ["01.png", "02.png"])
+        key = [p for p in r["edit"] if p.startswith("Picture 1 is the place.")]
+        self.assertEqual(len(key), 2); self.assertNotIn("Pal", key[0])                        # composed from the plate and Husband alone
+        self.assertTrue(key[0].startswith("Picture 1 is the place. Picture 2 is Husband"))
+
+    def test_a_plate_that_cannot_be_drawn_leaves_its_shots_naming_the_place_in_words(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job, fail=lambda p: "grandstands" in p)
+        self.assertTrue((job.dir / "images" / "01.png").is_file())
+        key = next(p for p in r["edit"] if p.startswith("Picture 1 is Husband"))               # Picture 1 is a SUBJECT now: the labels must not still call it the place
+        self.assertNotIn("the place of Picture 1", key); self.assertIn("the race track", key)
+        self.assertIn("Picture 2 is Pal", key); self.assertNotIn("Picture 3", key)
+
+
+class TheSlotsAndTheirLabels(unittest.TestCase):
+    def test_they_are_built_from_one_list_so_a_missing_plate_cannot_shift_every_subject_a_slot(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        r = run_pictures(job, fail=lambda p: "grandstands" in p)
+        g = next(g for g in r["graphs"] if prompt_of(g).startswith("Picture 1 is Husband"))
+        enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        self.assertTrue(g[enc["inputs"]["image1"][0]]["inputs"]["image"].endswith("_hus.png"))      # the picture in slot 1 is the one the prompt calls slot 1
+        self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_pal.png"))
+        self.assertNotIn("image3", enc["inputs"])
+
+    def test_the_place_in_words_only_appears_when_its_plate_is_gone(self):
+        with_plate = filmset.compose_prompt(["the place", "Leo"], ["Leo"], "a", "wide", "")
+        self.assertIn("Keep the place of Picture 1 exactly as it is", with_plate); self.assertNotIn("The place is", with_plate)
+        no_plate = filmset.compose_prompt(["Leo"], ["Leo"], "a", "wide", "", plate_words="a race track")
+        self.assertTrue(no_plate.startswith("Picture 1 is Leo.")); self.assertIn("Put Leo into a race track", no_plate)
+        self.assertIn("The place is a race track:", no_plate); self.assertNotIn("Picture 1 exactly as it is", no_plate)
+
+
+class TheBestCandidate(unittest.TestCase):
+    """The count of problems ranked "the wrong dog" level with "something is cut off": a frame whose subject is not its reference is unusable however it is framed."""
+    def test_an_identity_problem_outranks_any_number_of_framing_nits(self):
+        self.assertLess(filmset.cost([filmset.PLACE_BAD, filmset.CUT_OFF]), filmset.cost([filmset.MISMATCH.format(name="Leo")]))
+        self.assertLess(filmset.cost([filmset.CUT_OFF]), filmset.cost([filmset.STRANGERS.format(n=1)]))
+        self.assertLess(filmset.cost([filmset.MISMATCH.format(name="Leo")]), filmset.cost([filmset.MISMATCH.format(name="Leo"), filmset.CUT_OFF]))
+        self.assertEqual(filmset.cost([]), (0, 0))
+
+    def test_the_kept_frame_is_the_one_with_no_identity_problem_even_though_it_has_more_problems(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        one_wrong = json.dumps({"same": {"Husband": False, "Pal": True}, "strangers": 0, "place_ok": True, "cut_off": False})
+        two_nits = json.dumps({"same": {"Husband": True, "Pal": True}, "strangers": 0, "place_ok": False, "cut_off": True})
+        run_pictures(job, checks=[one_wrong, two_nits])
+        rep = job.read("verify.json")["1"]
+        self.assertEqual(rep[-1]["attempt"], 2); self.assertEqual(len(rep[-1]["problems"]), 2)      # two problems kept over one, because the one was "not the same subject"
+        self.assertEqual(rep[0]["problems"], ["Husband does not match their reference"])
+
+    def test_every_candidate_keeps_its_own_check_sheet_instead_of_overwriting_the_last(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        bad = json.dumps({"same": {"Husband": False, "Pal": True}, "strangers": 0, "place_ok": True, "cut_off": False})
+        run_pictures(job, checks=[bad])
+        sheets = sorted(p.name for p in (job.dir / "assets").iterdir() if p.name.startswith("check"))
+        self.assertEqual(sheets, [f"check01_{k}.png" for k in range(1, CFG["edit"]["candidates"] + 1)])      # the evidence for every rejected frame, not just the last
+
+
+class CropBoxes(unittest.TestCase):
+    """The vision model is asked for 0..1000. It has answered 0..1 (a silent 32x32 asset), swapped the corners and run past 1000 (an uncaught ffmpeg error that killed the job)."""
+    def photo(self, d): p = Path(d) / "p.png"; p.write_bytes(png_bytes("white", 200, 300)); return p
+
+    def test_a_box_is_ordered_and_clamped_and_an_unusable_one_falls_back_to_the_whole_photo(self):
+        self.assertEqual(filmset.box_01([100, 100, 500, 900]), (0.1, 0.1, 0.5, 0.9))
+        self.assertEqual(filmset.box_01([500, 900, 100, 100]), (0.1, 0.1, 0.5, 0.9))          # corners swapped
+        self.assertEqual(filmset.box_01([-200, 100, 4000, 900]), (0.0, 0.1, 1.0, 0.9))        # out of range
+        for bad in ([0.1, 0.1, 0.5, 0.9], [0, 0, 0, 0], [10, 10, 12, 12], "x", [1, 2, 3], [1, 2, 3, "a"]):
+            self.assertIsNone(filmset.box_01(bad), bad)                                       # 0..1, empty, far too small, or not a box at all
+
+    def test_an_unusable_box_crops_nothing_rather_than_a_32_px_sliver_and_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            said = []; src = self.photo(d)
+            self.assertEqual(filmset.crop(src, Path(d) / "a.png", [0.1, 0.1, 0.5, 0.9], log=said.append), [200, 300])
+            self.assertTrue(any("not a usable crop" in m for m in said), said)
+            self.assertEqual(filmset.crop(src, Path(d) / "b.png", [500, 900, 100, 100]), filmset.crop(src, Path(d) / "c.png", [100, 100, 500, 900]))
+            self.assertEqual(filmset.crop(src, Path(d) / "e.png", [900, 0, 1100, 1000]), [32, 300])      # a box running past the photo is pushed back inside it (ffmpeg fails the job otherwise)
+            self.assertEqual(filmset.size_of(Path(d) / "e.png"), (32, 300))
+
+    def test_the_boxes_are_ordered_by_their_left_edge_whichever_corner_the_model_put_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            rev = json.dumps({"boxes": [{"name": "x", "box": [1000, 1000, 300, 0]}, {"name": "y", "box": [200, 0, 0, 1000]}]})
+            with mock.patch.object(llm, "ask_about_image", return_value=rev):
+                got = filmset._boxes(CFG, self.photo(d), ["x", "y"], lambda m: None)
+            self.assertEqual([b["name"] for b in got], ["y", "x"])                            # sorted by the right edge, the wrong subject landed on the wrong character
+            self.assertEqual(len(got), 2)                                                     # never dropped: index 2 would shift onto its neighbour's box
+
+
+class SizesAndPlates(unittest.TestCase):
+    def test_a_picture_keeps_its_own_aspect_at_about_a_megapixel_and_never_an_unrendered_shape(self):
+        px = CFG["edit"]["width"] * CFG["edit"]["height"]
+        for w, h in ((89, 268), (200, 300), (1000, 1000), (16, 9)):
+            gw, gh = filmset.fit_size(w, h, px)
+            self.assertAlmostEqual(gw * gh / px, 1.0, delta=0.03, msg=(w, h)); self.assertEqual((gw % 8, gh % 8), (0, 0))
+            self.assertLessEqual(max(gw / gh, gh / gw), filmset.MAX_RATIO + 0.05, (w, h))
+        self.assertLessEqual(max(filmset.fit_size(42, 300, px)), 8 * round(filmset.MAX_RATIO * (px / filmset.MAX_RATIO) ** 0.5 / 8) + 8)      # a 1:7 sliver is squeezed back to the shapes the box has drawn
+
+    def test_only_the_places_the_shots_that_are_really_made_use_get_a_plate(self):
+        an = {"places": [{"id": "a", "name": "A", "plate": PLATE}, {"id": "b", "name": "B", "plate": PLATE}],
+              "shot_list": [{"place": "a"}, {"place": "b"}], "characters": []}
+        spec = filmset.assets(an, {"cast": []}, "anime", n=1)
+        self.assertEqual([p["id"] for p in spec["places"]], ["a"])                            # the second shot is never made: its plate was a render for nothing
+        self.assertEqual([p["id"] for p in filmset.assets(an, {"cast": []}, "anime")["places"]], ["a", "b"])
 
 
 class SourcesAndFingerprint(unittest.TestCase):
