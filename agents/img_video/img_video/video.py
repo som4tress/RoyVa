@@ -27,7 +27,8 @@ def wan_settings(cfg, caps, aspect, size):
     for k in ("lora_hi", "lora_lo", "max_batch_clips"):
         if t.get(k): c["wan"][k] = t[k]
     if t.get("hi_lora_strength"): c["wan"]["lora_hi_strength"] = float(t["hi_lora_strength"])
-    size = (int(t["wan_width"]), int(t["wan_height"])) if t.get("wan_width") and t.get("wan_height") else tuple(caps["video"]["sizes"][aspect]["wan"])
+    wide = t.get("wan_width") and t.get("wan_height") and aspect == "16:9"       # the [takes] size is a 16:9 size: using it for a square or tall job
+    size = (int(t["wan_width"]), int(t["wan_height"])) if wide else tuple(caps["video"]["sizes"][aspect]["wan"])      # stretched the picture into the clip and squeezed every face (2026-11-27)
     return c, size
 
 

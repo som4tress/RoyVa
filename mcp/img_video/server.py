@@ -43,7 +43,9 @@ ASPECTS = ("9:16", "16:9", "1:1")
 HINT = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
 MAX_PHOTOS = 6
 PHOTO_TYPES = (".jpg", ".jpeg", ".png", ".webp")
-ASPECT_PROP = {"type": "string", "enum": list(ASPECTS), "default": "1:1", "description": "Shape of each picture or of the video."}
+ASPECT_PROP = {"type": "string", "enum": list(ASPECTS), "default": "1:1", "description": "Shape of each picture."}
+VIDEO_ASPECT_PROP = {"type": "string", "enum": list(ASPECTS), "default": "16:9",      # a video is wide unless the user asks for another shape: a square video
+                     "description": "Shape of the video. 16:9 unless the user asks for a tall or square one."}      # made the pictures square and the clips wide, which squeezed every face
 
 REFERENCE_PROP = {"type": "array", "maxItems": MAX_PHOTOS, "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"path": {"type": "string"}, "who": {"type": "string"}}, "required": ["path"], "additionalProperties": False}]},
                   "description": "OPTIONAL. The photos of the people (or the pet, car, product or other thing) who must appear in the story, from the user's [Attached photo: path] lines, in the order they were sent. Each item is the path exactly as written (never invent one), or {\"path\": ..., \"who\": ...} where `who` is what the user called that person "
@@ -64,7 +66,7 @@ TOOLS = [
                      "about the captions or the tone. When it returns, reply with ONE short sentence saying it has started and will be posted here when ready."),
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "What the set should show, in the user's words (include the tone or style they asked for and anything about what the captions should say)."},
-         "count": {"type": "integer", "description": f"How many pictures, 1-{MAX_COUNT}. Omit it unless the user gave a number."}, "aspect": ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
+         "count": {"type": "integer", "description": f"How many pictures, 1-{MAX_COUNT}. Omit it unless the user gave a number."}, "aspect": VIDEO_ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
     {"name": "generate_video",
      "description": ("Make a VIDEO from one request: pictures planned and animated, joined in order. The director decides whether it needs a voice-over (an explanation, a lesson, a story, the news) or none (a pure clip). "
                      "It takes several minutes, so it runs in the background and this call RETURNS AT ONCE; the video is posted to the chat when it is ready. Call it ONCE per request and pass the user's request in "
