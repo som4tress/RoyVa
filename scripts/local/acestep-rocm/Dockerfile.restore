@@ -1,0 +1,10 @@
+# Face restoration (GFPGAN v1.4, Apache-2.0) on this machine's AMD GPU: repairs warped eyes, smiles and blur in a generated picture's faces. Same ROCm PyTorch base as the song and lip-sync containers.
+FROM acestep-rocm-probe
+RUN apt-get update && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0 build-essential && rm -rf /var/lib/apt/lists/*
+RUN pip freeze | grep -E '^torch==' | tee /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt --no-deps torchvision --index-url https://rocm.nightlies.amd.com/v2/gfx1151/
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "numpy<2" opencv-python-headless scipy tqdm pyyaml lmdb future addict yapf requests scikit-image pillow
+RUN pip install --no-cache-dir -c /tmp/constraints.txt --no-build-isolation --no-deps basicsr facexlib gfpgan || pip install --no-cache-dir -c /tmp/constraints.txt basicsr facexlib gfpgan
+# basicsr imports a torchvision module that newer torchvision removed
+RUN f=$(python -c "import basicsr, os; print(os.path.join(os.path.dirname(basicsr.__file__), 'data', 'degradations.py'))") && sed -i 's/torchvision.transforms.functional_tensor/torchvision.transforms.functional/' $f && python -c "import gfpgan, basicsr, facexlib; print('gfpgan ok')"
+WORKDIR /work

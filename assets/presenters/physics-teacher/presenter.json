@@ -1,0 +1,11 @@
+{
+  "name": "physics-teacher",
+  "chosen": "2026-11-15 (candidate 6 of 6)",
+  "reference_image": "reference.png",
+  "size": "720x1280",
+  "z_image_seed": 105,
+  "style": "3D animated children's show style, friendly physics teacher standing in a bright classroom in front of a green chalkboard, upper body, facing the camera, warm smile, soft lighting, clean simple background, vibrant colors",
+  "character": "a tall man with a ponytail and a goatee, a gray vest, rolled-up sleeves and a pencil behind his ear",
+  "voice": null,
+  "notes": "Used as the start image for every physics clip (Wan 14B image-to-video with the 4-step LoRA, or Wan speech-to-video for talking beats). Reuse the style and character text unchanged in every prompt."
+}
