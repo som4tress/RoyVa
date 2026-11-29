@@ -26,7 +26,7 @@ run_one() {
   local rc=$? t1=$(date +%s) job=$(ls -1dt jobs/*/ | head -1)
   local mins=$(( (t1-t0)/60 )) secs=$(( (t1-t0)%60 ))
   echo "    exit=$rc ${mins}m${secs}s ${job}"
-  grep -hE "keyframe\(s\):|stage clips: done|stage voice: done" "${job}log.txt" 2>/dev/null | sed 's/^ */    /'
+  grep -hE "keyframe\(s\):|slot order|stage clips: done|stage voice: done|PUBLISHED WITH PROBLEMS" "${job}log.txt" 2>/dev/null | sed 's/^ */    /'
   # the slot order that was really used, per shot, so the left/right table can be built without opening every picture
   python3 -c "
 import json
