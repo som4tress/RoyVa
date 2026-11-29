@@ -700,11 +700,21 @@ def draw(job, cfg, caps, source, plate_size):
 
     up = {k: comfy.upload(base, p.read_bytes(), f"{job.id[:24]}_{k}.png") for k, p in paths.items() if not k.startswith("place:")}      # the plates go up cropped to a framing, below; the job id keeps the shared box's input folder apart
     names = {a["id"]: a["name"] for a in spec["characters"]}; looks = {a["id"]: a.get("look") or "" for a in spec["characters"]}
+    pinned = {}      # {the set of subjects in a shot: the order the FIRST shot holding that same set was composed in}. Filled as the shots arrive, because they are streamed while the director is still writing.
     places = {p["id"]: p for p in spec["places"]}
     kept = {"clean": 0, "simplified": 0, "problems": 0}
     for i, x in source.items():
         f = x.get("film") or {}; pid = f.get("place") or (spec["places"][0]["id"] if spec["places"] else "")
         ids = [w for w in (f.get("who") or []) if w in paths or w in share][:MAX_IN_SHOT]; fr = f.get("framing", "medium")
+        order = list(pinned.setdefault(frozenset(ids), list(ids)))      # the SLOT order: the edit model lays subjects out in Picture order, so whatever decides this has a say in left and right.
+        # The FIRST shot that composed this exact set of subjects fixes the order every later shot of the same set reuses. `ids` itself is the director's own order and is NEVER sorted: it is
+        # speaker-first, so a shot about the second subject lists them first, which is why two anchors swapped sides from shot to shot (measured 7 of 7 on job 20261128-211438 - the owner:
+        # "both the news readers changed positions"). The words cannot fix that: shot 3 of that job said "sits on the right side" and she came out on the left.
+        # Why the pair's own first shot and NOT the cast order, which was the obvious key and was tried first: pinning to the cast REVERSED a video whose director was already consistent.
+        # Measured 2026-11-29 on job 20261128-164736 (Leo and Harry, same assets, same plate, same seed, only the slot order changed): as shipped, Harry left in 4 of 4 shots; sorted by cast,
+        # 1 shot unchanged, 2 flipped and shot 7 came back with TWO HARRY POTTERS and no Leo. This key changes a shot only when it disagrees with the pair's OWN earlier shot, so a video that
+        # was already consistent is left alone entirely - 22 shots over every job on disk, against 34 for the cast order, and that job is not among them.
+        # The cut above must stay BEFORE this line: sorting first would change WHICH TWO subjects a three-subject shot keeps.
         key = f"plate:{pid}:{fr}"
         if key not in up and f"place:{pid}" in paths:                    # one cropped plate per (place, framing), made and uploaded once
             pp = plate_for(paths[f"place:{pid}"], d / f"plate_{pid}_{fr}.png", fr)
@@ -712,14 +722,16 @@ def draw(job, cfg, caps, source, plate_size):
         place_name = (places.get(pid) or {}).get("name", "")
         slots, labels = ([up[key]], ["the place"]) if key in up else ([], [])      # built from ONE list: labels that always started with "the place" named a character the place whenever a plate was missing, and shifted every subject a slot
         used = []                                                        # the ASSETS this shot composes from: characters that share one crop are one picture and must take one slot, not the same picture twice
-        for w in ids:
+        for w in order:
             cw = share.get(w, w)
             if cw in used or cw not in up: continue
             used.append(cw); slots.append(up[cw])
-            mates = [names[x] for x in ids if share.get(x, x) == cw]
+            mates = [names[x] for x in order if share.get(x, x) == cw]
             labels.append(" and ".join(mates) if len(mates) > 1 else subject_label(names[cw], looks.get(cw)))      # a shared slot is NAMED for everyone in it and described for no one: what they are is in the picture
         if not slots: raise comfy.ComfyError(f"keyframe {i} has neither a plate nor a subject to compose from")      # nothing to connect: an edit graph with no pictures is not a composition
-        prompt = with_policy(compose_prompt(labels, [names[w] for w in ids], f.get("action", ""), fr, look, plate_words="" if key in up else place_name), clause)
+        if len(used) > 1:                                                # the order the pictures were really CONNECTED in, which is what decides the layout: direction.json only shows the director's order, which this deliberately leaves alone
+            job.log(f"  keyframe {i}: subjects in slot order {', '.join(names[w] for w in order)}" + ("" if list(order) == list(ids) else f" (the shot named them {', '.join(names[w] for w in ids)}; the order of their first shot together is kept)"))
+        prompt = with_policy(compose_prompt(labels, [names[w] for w in order], f.get("action", ""), fr, look, plate_words="" if key in up else place_name), clause)      # the names are read in the same order as the pictures, so the sentence and the slots agree
         refs = [paths[c] for c in used]
         rows = []; best = None; t0 = time.time()
         for a_i in range(max(1, int(e.get("candidates", 5)))):
@@ -727,7 +739,7 @@ def draw(job, cfg, caps, source, plate_size):
             except comfy.ComfyError as ex:
                 rows.append({"attempt": a_i + 1, "ok": False, "problems": [str(ex)[:120]]}); job.log(f"  keyframe {i}: candidate {a_i + 1} failed ({str(ex)[:80]})"); continue
             render += s; t1 = time.time()
-            bad = check_frame(cfg, refs, [names[w] for w in ids], place_name, png, d / f"check{i:02d}_{a_i + 1}.png")      # one sheet per CANDIDATE: one per shot overwrote itself and the evidence for every rejected frame was gone
+            bad = check_frame(cfg, refs, [names[w] for w in order], place_name, png, d / f"check{i:02d}_{a_i + 1}.png")      # `refs` is built in slot order, so the names are read in slot order too      # one sheet per CANDIDATE: one per shot overwrote itself and the evidence for every rejected frame was gone
             rows.append({"attempt": a_i + 1, "ok": not bad, "problems": bad, "check_secs": round(time.time() - t1, 1)})
             if best is None or cost(bad) < cost(best[1]): best = (png, bad, a_i + 1)
             if not bad: break
@@ -735,8 +747,10 @@ def draw(job, cfg, caps, source, plate_size):
         png, bad, att = best
         nc = len(rows); simple = None; tried = False                     # nc is the candidates REALLY rendered: the row repeated for the kept one made the log say "from 6 candidate(s)" of 5 (the shot that went out wrong on 2026-11-28)
         if cost(bad)[0]:                                                 # EVERY candidate has an identity problem (not its reference, or a stranger). Most of those are several subjects confused with
-            scan = used[:1]                                              # each other, so the last attempt keeps only the FIRST ASSET (whatever it holds: a shared crop is one picture of several subjects and cannot be split) and asks for a plain action instead of this moment's
-            snames = [names[x] for x in ids if scan and share.get(x, x) == scan[0]]
+            scan = [c for c in dict.fromkeys(share.get(w, w) for w in ids) if c in used][:1]      # each other, so the last attempt keeps only ONE ASSET (whatever it holds: a shared crop is one picture of several subjects and cannot be split) and asks for a plain action instead of this moment's
+            # That one asset is chosen by the DIRECTOR's order, never by the slot order above: `ids` is speaker-first, so its head is the subject this shot is actually about. Reading `used[:1]`
+            # here instead would hand the retry whoever comes first in the CAST, and a failed shot about the second-named subject would be republished showing only the first one.
+            snames = [names[x] for x in order if scan and share.get(x, x) == scan[0]]
             sslots = ([up[key]] if key in up else []) + [up[c] for c in scan]
             if sslots:                                                   # with neither a plate nor a subject there is nothing to compose from, exactly as above
                 slabels = (["the place"] if key in up else []) + ([" and ".join(snames) if len(snames) > 1 else subject_label(names[scan[0]], looks.get(scan[0]))] if scan else [])

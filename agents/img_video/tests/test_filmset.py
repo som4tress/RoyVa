@@ -1043,3 +1043,85 @@ class AShotMustShowTheSubjectsItNames(unittest.TestCase):
         ask = filmset.CHECK_ASK.format(n=1, names="the X5", place="a street", same='"the X5": true or false', ident='"the X5": true or false')
         for word in (" face", " hair", " clothing", " head", " person ", " body", " hand"):
             self.assertNotIn(word, ask.lower(), word)
+
+
+THIRD_CHAR = {"id": "nav", "name": "Nav", "origin": "invented", "role": "the navigator"}
+
+
+def keyframes_of(r):
+    """Only the COMPOSE graphs, in order: r["graphs"] also holds every asset draw and every plate."""
+    return [g for g in r["graphs"] if " subject(s), nothing and nobody else" in prompt_of(g)]
+
+
+class TwoSubjectsKeepTheSidesOfTheirFirstShotTogether(unittest.TestCase):
+    """The edit model lays subjects out in Picture order, so the order the assets are CONNECTED in has a say in left and right.
+    It used to be the director's own `who` list, which is speaker-first - a shot about the second subject names them first - so
+    two anchors swapped sides from shot to shot of one video (measured 7 of 7 on job 20261128-211438: "both the news readers
+    changed positions"). The words cannot fix it: that job's shot 3 said "sits on the right side" and she came out on the left.
+
+    The order is now taken from the FIRST shot that composed the same set of subjects. The obvious key - the cast order - was
+    tried first and MEASURED HARMFUL: on job 20261128-164736, whose director was already consistent, it flipped 2 shots of 4 and
+    turned shot 7 into two Harry Potters. A video that is already consistent must be left alone, and this key leaves it alone."""
+    BAD = json.dumps({"same": {"Husband": False, "Pal": False}, "strangers": 1, "place_ok": True, "cut_off": False})
+
+    def test_a_later_shot_that_names_them_the_other_way_round_keeps_the_first_shots_order(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["pal", "hus"]])      # shot 2 is a shot ABOUT Pal, so the director names Pal first
+        r = run_pictures(job, checks=[good_check(["Husband", "Pal"])] * 2)
+        for g in keyframes_of(r):
+            enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+            self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_hus.png"))
+            self.assertTrue(g[enc["inputs"]["image3"][0]]["inputs"]["image"].endswith("_pal.png"))
+        self.assertIn("Picture 2 is Husband", prompt_of(keyframes_of(r)[-1]))
+        self.assertIn("Put Husband and Pal into", prompt_of(keyframes_of(r)[-1]))      # the sentence is read in the same order as the pictures
+        self.assertIn("the order of their first shot together is kept", (job.dir / "log.txt").read_text())
+
+    def test_the_first_shot_of_a_pair_sets_the_order_WHICHEVER_way_it_names_them(self):
+        """The rule must not have a favourite. A video whose opening shot names Pal first keeps PAL first throughout -
+        pinning to the cast instead reversed exactly this case and broke it."""
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["pal", "hus"], ["hus", "pal"]])
+        r = run_pictures(job, checks=[good_check(["Husband", "Pal"])] * 2)
+        for g in keyframes_of(r):
+            enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+            self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_pal.png"))
+            self.assertTrue(g[enc["inputs"]["image3"][0]]["inputs"]["image"].endswith("_hus.png"))
+
+    def test_a_video_that_was_already_consistent_is_not_touched_at_all(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["pal", "hus"], ["pal", "hus"], ["pal", "hus"]])
+        r = run_pictures(job, checks=[good_check(["Husband", "Pal"])] * 3)
+        for g in keyframes_of(r):
+            enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+            self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_pal.png"))
+        self.assertNotIn("the order of their first shot together is kept", (job.dir / "log.txt").read_text())
+
+    def test_the_simplified_retry_still_keeps_the_subject_the_shot_is_ABOUT(self):
+        """The trap. The last-resort retry keeps ONE asset and drops the rest, and that one must be chosen by the DIRECTOR's
+        order, whose head is the subject the shot is about - never by the slot order, or a failed shot about the second-named
+        subject would be republished showing only the first one."""
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["pal", "hus"]])      # shot 1 pins Husband first; shot 2 is ABOUT Pal and fails
+        r = run_pictures(job, checks=[good_check(["Husband", "Pal"])] + [self.BAD] * CFG["edit"]["candidates"] + [good_check(["Pal"])])
+        simple = next(p for p in r["edit"] if filmset.SIMPLE_ACTION in p)
+        self.assertIn("Pal", simple); self.assertNotIn("Husband", simple); self.assertIn("exactly 1 subject(s)", simple)
+        g = next(g for g in r["graphs"] if filmset.SIMPLE_ACTION in prompt_of(g))
+        enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        self.assertTrue(g[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_pal.png")); self.assertNotIn("image3", enc["inputs"])
+
+    def test_the_order_is_pinned_after_the_cut_so_a_crowded_shot_keeps_the_same_two_subjects(self):
+        """MAX_IN_SHOT drops all but the first two the director named. Pinning BEFORE that cut would change WHICH two survive."""
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR, THIRD_CHAR], [["nav", "pal", "hus"]])
+        r = run_pictures(job, checks=[good_check(["Nav", "Pal"])])
+        g = keyframes_of(r)[-1]
+        enc = next(n for n in g.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        used = [g[enc["inputs"][s][0]]["inputs"]["image"] for s in ("image2", "image3")]
+        self.assertTrue(used[0].endswith("_nav.png")); self.assertTrue(used[1].endswith("_pal.png"))      # the two the shot named, in the order it named them: this is their first shot together
+        self.assertFalse(any(u.endswith("_hus.png") for u in used))      # Husband is first in the CAST and must not be pulled in by the ordering
+
+    def test_a_different_set_of_subjects_is_pinned_separately(self):
+        """Pal with Husband and Pal with Nav are two different pairs: one must not fix the other's order."""
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR, THIRD_CHAR], [["pal", "hus"], ["nav", "pal"], ["hus", "pal"]])
+        r = run_pictures(job, checks=[good_check(["Husband", "Pal"]), good_check(["Nav", "Pal"]), good_check(["Husband", "Pal"])])
+        second = keyframes_of(r)[1]
+        enc = next(n for n in second.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        self.assertTrue(second[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_nav.png"))      # its own first shot, not the Pal/Husband one
+        third = keyframes_of(r)[2]
+        enc = next(n for n in third.values() if n["class_type"] == "TextEncodeQwenImageEditPlus" and n["inputs"]["prompt"])
+        self.assertTrue(third[enc["inputs"]["image2"][0]]["inputs"]["image"].endswith("_pal.png"))       # back to the Pal/Husband order set by shot 1

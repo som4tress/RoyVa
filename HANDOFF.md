@@ -576,6 +576,7 @@ Each candidate is checked by stacking the shot's assets ABOVE the frame in one i
 - ~~"Nothing to matte: a drawn asset is already alone on grey."~~ Over-corrected into ~~"matte a drawn asset like a photo"~~, which is **also wrong**. 27 of 29 drawn backgrounds are already plain, so rembg has nothing to remove and only subtracts: it deleted a bare tree's every branch, welded a hard halo onto smoke / a wire chair / a white cat, and bit a chunk out of a chrome sphere whose reflection matched the backdrop.
 - ~~`MATTE_KEEP` — "rate rembg's output by how much of the drawn picture it kept."~~ Implemented, then removed as useless: the SAME tree scored 0.10 on one seed and 2.52 on another, and every subject the owner spotted by eye passed it comfortably.
 - ~~"Port `verify.check_picture`'s per-name count to catch duplicates."~~ Measured on the very frame holding two Harry Potters, it answered `Harry Potter: 1`, and on a clean frame `Leo: 2, Harry: 0`. Per-name attribution does not work; count figures first, then ask whether one is repeated.
+- ~~"Pin the slot order to the CAST order so two subjects stop swapping sides."~~ **Measured harmful** on a video whose director was already consistent: it flipped 2 of 4 Leo + Harry shots and turned one into two Harry Potters. The order must come from the pair's OWN first shot together, not from the cast. See B0.6a.
 - ~~"Matting a drawn asset is what fixed Harry."~~ It was not. The framing sentence in `CHAR_PROMPT` plus the 854 canvas fixed it (0/3 whole before, 7/7 after, across a person, a car and a dog). Matting was bundled in on an unmeasured convergence argument and later measured harmful.
 
 #### B0.6 Open, highest value first
@@ -588,7 +589,7 @@ Each candidate is checked by stacking the shot's assets ABOVE the frame in one i
 5. **Close shots lose the place; direction of travel in clips is unreliable** *(not assessed)*.
 6. **The checker over-fires on a crowd the script legitimately asked for** *(inferred — `figures` is deliberately not failed on for this reason)*.
 
-#### B0.6a Two subjects swap sides between shots — 2026-11-29, diagnosed, FIX NOT YET APPLIED
+#### B0.6a Two subjects swap sides between shots — 2026-11-29
 
 The owner, on the two-anchor news video: *"both the news readers changed positions"*. Diagnosed before changing anything; the evidence is job `20261128-211438`.
 
@@ -615,20 +616,49 @@ Use 2 is the one that bites. When every candidate has an identity problem the sh
 
 **The shape of the fix.** Do NOT reorder `who`. Derive a second list from it.
 - `ids` stays exactly as the director writes it — membership, priority and the `MAX_IN_SHOT` cut untouched. The sort must happen **after** the truncation, never before, or it changes WHICH TWO subjects a three-subject shot keeps.
-- `order = sorted(ids, key=cast_index)` drives `slots`, `labels` and the "Put X and Y into…" sentence, so the picture order and the sentence agree.
+- `order` drives `slots`, `labels`, the "Put X and Y into…" sentence and the names given to `check_frame`, so the picture order and the words agree.
 - Line 738 picks the lead from **`ids`** order, not from slot order.
 
-Cast order is the right key: it is written once per video in `direction.json` and never changes, and for photographed subjects it is not arbitrary — it comes from `_rank` / `AT_ORDER`, which encodes left / center / right from the photo, so a couple is placed as they actually stand. Cost: a shot that deliberately wants the two swapped can no longer get it, which is unexpressible today anyway (shot 3 asked in words and lost).
+**The KEY is the pair's own first shot — NOT the cast order. The cast order was the obvious choice, was tried, and was measured harmful.** *(2026-11-29)*
 
-**Blast radius, measured on the real jobs — the sort is a NO-OP everywhere else.**
+~~"Order the slots by cast order, which is fixed for the whole video."~~ The cast order is stable, and for photographed subjects it even carries `_rank` / `AT_ORDER`'s left-center-right from the photo, so it looked right. It is wrong because **a video whose director was already consistent gets REVERSED.** Probed on job `20261128-164736` (Leo and Harry) — same assets, same plate, same prompt, same seed, only the slot order changed:
 
-```
-Leo + Harry   cast [leo, harry_potter]        who [leo, harry_potter]        x4 shots  identical
-Stroll        cast [husband, wife]            who [husband, wife]            x7 shots  identical
-News          cast [male_anchor, female_anchor]  who [female_anchor, male_anchor] shots 3,5,7  DIFFERS
-```
+| shot | as shipped (`who` = harry, leo) | sorted by cast (leo, harry) |
+|---|---|---|
+| 1 | Harry left, Leo right | Harry left, Leo right — unchanged |
+| 3 | Harry left, Leo right | Leo left, Harry right — flipped |
+| 5 | Harry left, Leo right | Leo left, Harry right — flipped |
+| 7 | Harry left, Leo right | **TWO HARRY POTTERS, no Leo** |
 
-The stroll is doubly unaffected: that photo's couple share ONE crop, so they occupy a single slot and there is nothing to order. Single-subject explainers have one slot. The change is live only where `who` disagrees with cast order, and the only time that has ever happened is the speaker-first news shots. **Verify this claim by replaying every job's `direction.json` through old-order vs new-order offline — no GPU — and checking that nothing but the two-anchor news jobs differs.**
+That director wrote `who` the same way in all four shots, so the old code was already consistent; the cast key made it inconsistent and broke a shot. (The probe composes directly and skips `check_frame`, so in a real run `twinned` would have caught that duplicate and retried — but it is a plain signal that reordering destabilises a composition that was working.)
+
+**So the rule is: the FIRST shot that composes a given set of subjects fixes the order every later shot of that same set reuses.** It changes a shot only when the shot disagrees with its own pair's earlier shot — which is exactly the swapped-sides case and nothing else. A video that was already consistent is left alone entirely.
+
+Keyed on the pair's first SHARED shot, not on first mention anywhere: if shot 1 shows one subject alone, "first mention" would flip every joint shot for nothing.
+
+**Blast radius, replayed offline over every `direction.json` on disk (118 jobs, 1003 shots, 284 of them with two subjects):**
+
+| rule | shots reordered | verdict |
+|---|---|---|
+| cast order | **34** | measured harmful (above) |
+| first mention in the video | 22 | |
+| **first shared shot of the pair** | **22** | shipped |
+
+`20261128-164736` is NOT among the 22 — the rule leaves the job the cast key broke completely untouched. What the 22 are: the three two-anchor news jobs, five Leo+Harry jobs whose director genuinely alternated shot to shot, a turtle/rabbit cartoon and a crocodile/monkey one. All of them really do swap sides, so all of them are the bug.
+
+**The sort is NOT a no-op elsewhere — an earlier claim here said it was, and the replay disproved it.** Leo + Harry reorders in five earlier jobs; only last night's run happened to match. Do not claim a blast radius without running `replay_order3.py`'s equivalent.
+
+**What a rerun must grep for.** `direction.json` holds the DIRECTOR's order, which this fix deliberately leaves alone, so a fixed news run still shows `who` female-first. `draw()` now logs `keyframe N: subjects in slot order …` — read that, not `film.who`.
+
+**Verified before shipping** (probe: same assets, same plate, same prompt, same seed, only the slot order changed):
+
+| job | what the rule does | result |
+|---|---|---|
+| news `20261128-211438` | shots 3, 5, 7 reordered | all three flip to male-left, matching 1/2/4/6 — **3 of 3, consistent** |
+| Leo `20261128-164736` (consistent director) | **nothing at all** — no shot reorders | the job the cast key broke is untouched |
+| Leo `20261128-080633` (alternating director) | shots 2, 4, 6 reordered | shots 4 and 6: Leo left, Harry right in BOTH arms — placement unchanged, no damage. Shot 2 holds two boys in BOTH arms, so that duplicate is pre-existing in this job, not caused by the ordering. |
+
+**The honest limit of this fix.** Slot order decides left and right *when nothing else does*. On the news desk — two subjects of the same kind, seated, symmetric framing — it decides completely (7 of 7). On the Hogwarts montage it barely matters: shots 4 and 6 put Leo left under both orders, because the action ("walk down the staircases") and the plate's geometry drive the composition. So this pins the case where slot order IS the decider, and that is the case the owner reported. It is NOT a general guarantee that two subjects keep their sides, and a future complaint of that kind on scene-driven content will need a different lever.
 
 #### B0.6b The same story read twice, and the place redrawn — same job, lower confidence
 
