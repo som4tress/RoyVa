@@ -567,7 +567,8 @@ Each candidate is checked by stacking the shot's assets ABOVE the frame in one i
 8. **Chaining is dead.** A measured 10-link test showed detail at ~61% by clip 4.
 9. **Never rate a model's output when you can decide whether to run it at all.** See `MATTE_KEEP` below.
 10. **Look at the artifact before saying anything about it.** Every wrong conclusion in this section was a log line or a number believed instead of a picture opened.
-11. **Speech and music are separate decisions, and the planner must be told so.** A news request ending *"factual reporting, no music"* was planned `narrated: false` 1 time in 8 — the whole video came out with NO AUDIO STREAM — while the same request without those two words never was. The planner read "no music" as "no sound". `NARRATED_FIELD` in `pipeline.py` now says it outright; 0 of 8 after. Re-measured on the other shapes so the clause cannot have gone the other way: a stroll and a Leo request stayed `narrated: false` 4 of 4 each, the news request `true` 4 of 4. Whenever a planner field is widened, check the shapes it was NOT meant to change.
+11. **Speech and music are separate decisions, and the planner must be told so** — *the clause helps and is NOT a fix; see the retraction below.* A news request ending *"factual reporting, no music"* is planned `narrated: false` some of the time — the whole video then comes out with NO AUDIO STREAM — while the same request without those two words is not. The planner reads "no music" as "no sound". `NARRATED_FIELD` in `pipeline.py` now says otherwise outright. Whenever a planner field is widened, check the shapes it was NOT meant to change (a stroll and a Leo request stayed `narrated: false` 4 of 4 each).
+    - **RETRACTED 2026-11-29: "0 of 8 after" did not mean fixed.** Over REAL runs of that request since the clause went in, **1 of 5 still plans silent** (`20261129-053817`). The 0-of-8 was a planner-only probe, and 0 failures in 8 draws happens 17% of the time at a 20% rate — the sample could never have detected the bug's own rate. **An intermittent fault cannot be declared fixed by a sample that would usually show zero failures anyway.** Same error as the retracted "34/35 keyframes clean". Before claiming any intermittent bug is fixed, work out how many runs it takes to tell the new rate from the old one, and say the rate, not "fixed".
 
 #### B0.5 Beliefs that were DISPROVED — do not re-apply
 
@@ -668,6 +669,39 @@ Keyed on the pair's first SHARED shot, not on first mention anywhere: if shot 1 
 - Proposed fix, in the idiom `_shot_check` already uses for `about` and `repeat`: take the place's own descriptive words (its `appearance` from `recurring`, minus its name), and if `scene.subject` uses **two or more** of them, re-ask once. Two, not one, because `ACTION_RULE` explicitly wants "where they stand" — *"turns toward the desk"* is a position and must survive, *"the sleek white curved desk"* is a description and must not. Shot 3 used three (`white`, `curved`, `desk`). Asked once per shot so it can never fail a video (rule 7). Side benefit: `film.action` is cut to `ACTION_CHARS` 150, and in shot 3 the desk description ate the budget and *"The Male News Anchor sits on the left"* was truncated away entirely.
 - **DO NOT BUILD THIS UNTIL IT IS PROVEN.** One observation only. Probe first: recompose shot 3's keyframe twice on the same plate and seed, once with the action as written and once with the place words removed, and LOOK at both. If the desk still changes, the cause is elsewhere and the rule would have been added for nothing.
 
+#### B0.6c A dog is animated into a human — the clip size, 2026-11-29
+
+The owner: *"why is Leo standing and transitioning into a human so frequently — this is an absolute regression"*, and then, correctly: *"don't pile changes upon changes to fix a regression, you need to do a deep reaudit"*. The first two things reached for were both wrong, and the audit is worth more than the fix.
+
+**Wrong answer 1: "the writer asks for the pose, tighten `ACTION_RULE`."** The writer does ask for it — `"Leo stands … with his front paws lifted"`, `"leaps … front paws extended forward and hind legs pushing off"` — but it has asked at the same rate all along. Counted over every Leo job on disk, actions that lift a subject off its own stance: **21.7% of shots before** the recent changes (35/161), **28.6% after** (10/35), against a per-job spread of 0/7 to 5/7. That is noise. The scripts did not change, so the cause is not in the script, and more words at the writer would have fixed nothing.
+
+**Wrong answer 2: "the checker should catch it."** It cannot, and the owner said so first: *"I don't want to depend on your stupid checker."* `CHECK_ASK` asks whether a frame shows the same SUBJECT. A dog reared on its hind legs is still that dog, so it passes — correctly. Posture is not identity, and all 7 keyframes of the offending job were `clean`.
+
+**The real cause: `[takes] 640x368`.** The scripts were unchanged, so the change had to be downstream, and exactly one thing changed in the clip stage at that moment. Probed on job `20261129-060157` — the SAME keyframes, the same motion text, the same seed per shot, the same LoRAs and steps, only width and height differing:
+
+| shot | its keyframe | 640x368 (shipped) | 832x480 |
+|---|---|---|---|
+| 2 | Leo reared, front off the ground | **becomes a child in a brown hooded robe wearing a dog's muzzle**, and stays that way | rears, stays a Labrador |
+| 6 | Leo reared, mid-leap | **torso becomes a robed humanoid** | leaps, stays a Labrador |
+| 3 | Leo running normally | stays a dog | stays a dog |
+
+**The two causes compound, and only one of them is new.** The off-stance keyframe is old and survivable — at 832x480 Wan renders a reared dog as a *dog*. What turns it into a person is the pixel count: 2 of 3 shots at 640x368, 0 of 3 at 832x480, and the two that broke are exactly the two whose keyframe was already off-stance.
+
+**Why it was shipped.** 640x368 was approved by watching a clip of two PEOPLE strolling. A human at 640x368 stays a human; nothing non-human was looked at before the size was taken. **A quality setting judged on one kind of subject is not judged.** The suite by shape (B0.8a) exists for this, and it would have caught it.
+
+**Shipped: `[takes] 704x400`.** The intermediate sizes were probed on the same three shots, and the threshold sits between 640x368 and 704x400:
+
+| size | shot 2 and shot 6 (keyframe already off-stance) | per clip |
+|---|---|---|
+| 640x368 | **both become a robed human** | 49.7 s *(cold — carried the model load)* |
+| 704x400 | both stay a dog | **51.5 s** *(warm)* |
+| 768x448 | both stay a dog | 60.0 s *(cold)* |
+| 832x480 | both stay a dog | **69.6 s** *(warm)* |
+
+**Read those timings carefully — only the two marked warm may be compared.** Each probe run rendered its first size with the model load included, so 640 and 768 are cold and are NOT comparable to the others. The one clean comparison is 704x400 at 51.5 s against 832x480 at 69.6 s, warm to warm: **704 keeps the subject and costs 26% less than 832.** This is the same warm-up trap that produced two wrong numbers on 2026-11-28; do not quote the cold figures.
+
+**What is NOT fixed, and is the older half of the problem:** the writer still asks for a pose that lifts a subject off its own stance in ~22% of shots, and the keyframe still renders it. 704x400 only makes that survivable — Leo is still upright on his hind legs in those clips, he is simply still a dog. Fixing the pose is a separate change at the writer, and it was deliberately NOT bundled here (the owner: *"don't pile changes upon changes to fix a regression"*).
+
 #### B0.7 Latent bugs found by audit, not yet observed to fire
 
 Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `director.py` 317–375 / 742 / 819, `pipeline.py` stage order, `cli.py`, `jobs.reference_paths`. (`verify.py` is the OLD path's checker and is not used here at all.)
@@ -697,7 +731,7 @@ Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `directo
 
 **Wan steps stay at 4 (owner, 2026-11-28: "not worth it").** Measured on 2 clips of job `20261128-185716`, same keyframes and seeds, only the step count changed: 4 steps **75.4 s/clip** (job A 71.5 s, job B 79.2 s), 3 steps **64.7 s/clip** (job A 49.5 s, job B 79.9 s). ~66 s off a 30 s video, about 6% - and the LoRA is distilled FOR 4 steps, so the 3-step run is off-spec. Unexplained and worth knowing: only the HIGH-noise pass got faster; the low-noise pass did not move at all. If job B could be made to honour the step count too the saving would roughly double, so that is the thing to look at, not the step count itself. (An earlier estimate of 107 s from the per-step profile was too high - the third estimate today that measurement cut down.)
 
-**Clips are rendered at 640x368 (owner, 2026-11-28: "640 looks reasonably ok").** `[takes] wan_width/wan_height`, was 832x480. The aspect is held, so a clip never changes its picture's shape; the final video is still 1280x720, so clips are upscaled — this is a quality call the owner made by watching clips, not a free win. Measured **52.4 s per clip against 74.5 s** (-30%). Unlike the step count, BOTH Wan passes scale with pixels here.
+**Clip size: 640x368 was MEASURED HARMFUL and is being reverted — see B0.6c.** It was chosen on 2026-11-28 ("640 looks reasonably ok") after the owner watched clips of two PEOPLE strolling, and it holds up for that. It does not hold a dog: at 640x368 a subject already posed off its own stance is animated into a human. The speed it bought was **52.4 s per clip against 74.5 s** (-30%), and both Wan passes scale with pixels, unlike the step count.
 
 **End-to-end, as shipped at 640x368 (six full 30 s videos, 2026-11-28 evening).** Each is seven shots.
 
@@ -729,7 +763,7 @@ Every line here was measured on this box on 2026-11-28 with the current code. Re
 | Rate rembg's output to decide if it ruined a drawn asset (`MATTE_KEEP`) | **built, then deleted** | The SAME tree scored 0.10 on one seed and 2.52 on another. Rating the output cannot work; deciding whether rembg runs at all does. |
 | Matte a drawn asset at all | **dead** | 27 of 29 drawn backgrounds are already plain. rembg deleted a tree's branches, haloed smoke/wire/fur, and bit a chunk out of a chrome sphere. |
 | Port `verify.check_picture`'s per-name counts to catch duplicates | **dead** | Asked of the frame holding two Harry Potters it answered `Harry Potter: 1`; on a clean frame `Leo: 2, Harry: 0`. Count figures first, then ask whether one is repeated. |
-| Clip resolution below 832x480 | **taken: 640x368** | 52.4 s vs 74.5 s per clip (-30%), ~155 s off a 30 s video. Owner judged the picture acceptable by watching. Do not re-litigate the size without showing him clips. |
+| Clip resolution below 832x480 | **704x400 — 640x368 breaks non-human subjects** | 640 turns a reared dog into a child in a robe (2 of 3 shots); 704, 768 and 832 do not. 704x400 costs 51.5 s per clip against 832x480's 69.6 s, warm to warm. See B0.6c. |
 | Kernel-level / custom CUDA work | **wrong target** | Sampling is 71% of the clip stage and is ALREADY INT8 weights + INT8 CK attention + Triton + 4-step distilled LoRAs. The other ~29% is plumbing (model loads, reference encode, VAE decode, mux) and is where software can still act. |
 
 Earlier, from B2 (Wan tuning, still valid): Sage 2 (**CK attention beat it ~7%**), `--fast autotune` (287.3 vs 289.4 s), torch.compile (CK attention's `__dlpack__` breaks dynamo), pinned memory, VAE dtype.
