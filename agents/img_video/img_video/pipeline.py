@@ -22,7 +22,10 @@ def _today(): return time.strftime("%B %d, %Y")
 
 
 NARRATED_FIELD = (", \"narrated\": true if the video should have a voice-over narration (an explanation, a lesson, a story or a news summary, or the request asks for narration, a voice or commentary), "
-                  "false for a purely visual video (a clip, an animation, a mood piece) with no spoken part")
+                  "false for a purely visual video (a clip, an animation, a mood piece) with no spoken part. "
+                  # Measured 2026-11-28: a request ending "factual reporting, no music" was planned SILENT 1 time in 8 - the whole news video came out with no audio stream at all - and the
+                  # same request without those two words never was. The planner read "no music" as "no sound". With this clause: 0 of 8. Speech and music are decided separately downstream.
+                  "Speech and music are separate: asking for no music, or no song, never means no speaking, and a video can have narration with no music at all")
 
 
 SECONDS_FIELD = (", \"seconds\": the length of the video in seconds if the request states one (\"2 minutes\" is 120, \"a minute and a half\" is 90, \"30 seconds\" is 30), otherwise null")
