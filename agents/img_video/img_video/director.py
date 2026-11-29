@@ -671,10 +671,20 @@ def mentioned(cast, ids, text):
     """The cast members the scene text names (their name, or a first name used alone when no other member shares it) who are not in `ids`: a character shown in a picture must be in the shot so that their description and reference picture come with it."""
     out, text = [], str(text or ""); tw = compose.words(text)
     firsts = collections.Counter((re.findall(r"[A-Za-z']+", re.sub(r"^\s*the\s+", "", c["name"], flags=re.I)) or [""])[0].lower() for c in cast)
-    for c in cast:
+    names = [compose.words(c["name"]) for c in cast]
+    for c, nw in zip(cast, names):
         if c["id"] in ids: continue
-        nw = compose.words(c["name"]); toks = re.findall(r"[A-Za-z']+", re.sub(r"^\s*the\s+", "", c["name"], flags=re.I)); first = toks[0] if toks else ""
-        if (nw and nw <= tw) or (len(toks) >= 2 and len(first) >= 3 and first[0].isupper() and firsts[first.lower()] == 1 and re.search(rf"\b{re.escape(first)}\b", text)): out.append(c["id"])
+        toks = re.findall(r"[A-Za-z']+", re.sub(r"^\s*the\s+", "", c["name"], flags=re.I)); first = toks[0] if toks else ""
+        other = set().union(set(), *[w for o, w in zip(cast, names) if o["id"] != c["id"]])
+        own = nw - other                                                 # the words that tell THIS member from the rest of the cast
+        # `own` exists because a writer refers to a character by what distinguishes them, not by their full name: with a cast of
+        # "Male News Anchor" and "Female News Anchor" it wrote "toward the female anchor", which carries neither the whole name
+        # ("news" is missing) nor a capitalised first token to match. Both older tests failed, the character was never added to the
+        # shot, her picture was never connected - and she was then INVENTED from the words, differently in every shot. Measured
+        # 2026-11-29 on job 20261129-083054: 4 of 6 one-subject shots named the absent anchor and all 6 returned nothing here.
+        # The first-token test stays CASE SENSITIVE on purpose: matching it case-insensitively made "Leo runs past a rose garden"
+        # pull a character called Rose Tyler into the shot. `own` does not have that problem - it needs EVERY distinguishing word.
+        if (nw and nw <= tw) or (own and own <= tw) or (len(toks) >= 2 and len(first) >= 3 and first[0].isupper() and firsts[first.lower()] == 1 and re.search(rf"\b{re.escape(first)}\b", text)): out.append(c["id"])
     return out
 
 

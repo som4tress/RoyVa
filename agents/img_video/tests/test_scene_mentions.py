@@ -33,6 +33,24 @@ class Mentioned(unittest.TestCase):
         cast = [{"id": "a", "name": "Anna Lee"}, {"id": "b", "name": "Anna Ray"}]
         self.assertEqual(director.mentioned(cast, [], "Anna waves"), [])
 
+    def test_a_member_referred_to_by_what_TELLS_THEM_APART_is_found_however_it_is_written(self):
+        """A writer names a character by what distinguishes them, not by their full name. With a cast of "Male News Anchor"
+        and "Female News Anchor" it wrote "toward the female anchor": that carries neither the whole name ("news" is missing)
+        nor a capitalised first token, so both older tests missed it, the anchor was never added to the shot, her picture was
+        never connected - and she was INVENTED from the words, as a different woman in every shot. Measured on job
+        20261129-083054: 6 of 6 one-subject shots named the absent anchor and every one of them returned nothing here."""
+        cast = [{"id": "m", "name": "Male News Anchor"}, {"id": "f", "name": "Female News Anchor"}]
+        self.assertEqual(director.mentioned(cast, ["m"], "The male anchor turns his head toward the female anchor"), ["f"])
+        self.assertEqual(director.mentioned(cast, ["f"], "The female anchor faces slightly left toward the male anchor"), ["m"])
+        self.assertEqual(director.mentioned(cast, ["m"], "The male anchor looks at the screen wall"), [])      # only himself: nobody is added
+
+    def test_a_word_a_member_shares_with_a_PLACE_does_not_drag_them_in(self):
+        """The distinguishing words must ALL be there. Matching a single first token without case would pull "Rose Tyler"
+        into "a rose garden", so the first-token test stays case sensitive and the new one needs every word."""
+        cast = [{"id": "rose", "name": "Rose Tyler"}, {"id": "leo", "name": "Leo"}]
+        self.assertEqual(director.mentioned(cast, ["leo"], "Leo runs past a rose garden in bloom"), [])
+        self.assertEqual(director.mentioned(cast, ["leo"], "Leo greets Rose at the gate"), ["rose"])           # actually named: still found
+
 
 def run(subjects, shot_chars, cfg=None, portraits=True):
     """Runs the director with a writer whose scene subject for shot k is subjects[k-1]; returns (items, direction, the number of writer calls per shot)."""
