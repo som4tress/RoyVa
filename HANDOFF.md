@@ -588,6 +588,56 @@ Each candidate is checked by stacking the shot's assets ABOVE the frame in one i
 5. **Close shots lose the place; direction of travel in clips is unreliable** *(not assessed)*.
 6. **The checker over-fires on a crowd the script legitimately asked for** *(inferred — `figures` is deliberately not failed on for this reason)*.
 
+#### B0.6a Two subjects swap sides between shots — 2026-11-29, diagnosed, FIX NOT YET APPLIED
+
+The owner, on the two-anchor news video: *"both the news readers changed positions"*. Diagnosed before changing anything; the evidence is job `20261128-211438`.
+
+**The mechanism.** `filmset.py:707` builds the reference slots from the director's `film.who` list, and the director writes that list **speaker-first**. Qwen-Image-Edit lays subjects out in Picture order, so the Picture 2 / Picture 3 assignment decides left and right. All seven keyframes were opened:
+
+| shots | slot order | who is on the left |
+|---|---|---|
+| 1, 2, 4, 6 | male, female | male |
+| 3, 5, 7 | female, male | female |
+
+7 of 7. **The prompt text is not the cause and must not be "fixed":** shot 3's action literally reads *"The Female News Anchor sits on the right side"* and she came out on the left. Slot order beats the words. This is rule 3 seen from the other side — the connected picture wins — and it is A12's positional binding showing up a second time.
+
+**Not a regression, and not news-specific.** Positional slot binding has been there since the asset path was built (`0603b45`, 2026-11-27), and there is no news path at all — the request lands as `kind: "explainer"`, one of only explainer / story / mood. It is a SHAPE THAT HAD NEVER RUN: every earlier news job had ONE anchor, and the only earlier two-anchor one (`20261124-061820`) ran on the deleted take engine and has no keyframes to look at. This is the strongest argument yet for the regression-suite-by-shape below.
+
+**`who` carries THREE jobs. Only one may change — this is the trap.**
+
+| # | what the order drives | change it? |
+|---|---|---|
+| 1 | `slots` / `labels` → Picture order → left and right | **yes** |
+| 2 | `used[:1]` at line 738 → which subject survives the simplified retry | **NO** |
+| 3 | `refs` + names handed to `check_frame` | follows either, stays self-consistent |
+
+Use 2 is the one that bites. When every candidate has an identity problem the shot is retried with **only the first asset** and the rest dropped; today that first asset is the speaker, the subject the shot is about. Sorting the list in place would make that fallback keep whoever is first in the CAST, so a shot about the female anchor could be retried showing only the male — a worse bug than the one being fixed, firing only on a shot that already failed, which is to say almost never in a run anyone is watching.
+
+**The shape of the fix.** Do NOT reorder `who`. Derive a second list from it.
+- `ids` stays exactly as the director writes it — membership, priority and the `MAX_IN_SHOT` cut untouched. The sort must happen **after** the truncation, never before, or it changes WHICH TWO subjects a three-subject shot keeps.
+- `order = sorted(ids, key=cast_index)` drives `slots`, `labels` and the "Put X and Y into…" sentence, so the picture order and the sentence agree.
+- Line 738 picks the lead from **`ids`** order, not from slot order.
+
+Cast order is the right key: it is written once per video in `direction.json` and never changes, and for photographed subjects it is not arbitrary — it comes from `_rank` / `AT_ORDER`, which encodes left / center / right from the photo, so a couple is placed as they actually stand. Cost: a shot that deliberately wants the two swapped can no longer get it, which is unexpressible today anyway (shot 3 asked in words and lost).
+
+**Blast radius, measured on the real jobs — the sort is a NO-OP everywhere else.**
+
+```
+Leo + Harry   cast [leo, harry_potter]        who [leo, harry_potter]        x4 shots  identical
+Stroll        cast [husband, wife]            who [husband, wife]            x7 shots  identical
+News          cast [male_anchor, female_anchor]  who [female_anchor, male_anchor] shots 3,5,7  DIFFERS
+```
+
+The stroll is doubly unaffected: that photo's couple share ONE crop, so they occupy a single slot and there is nothing to order. Single-subject explainers have one slot. The change is live only where `who` disagrees with cast order, and the only time that has ever happened is the speaker-first news shots. **Verify this claim by replaying every job's `direction.json` through old-order vs new-order offline — no GPU — and checking that nothing but the two-anchor news jobs differs.**
+
+#### B0.6b The same story read twice, and the place redrawn — same job, lower confidence
+
+**Repeated headline** *(director variance, 1 of 2 runs)*. In `20261128-211438` shot 1 (establishing) and shot 2 both carry the Anthropic / Riemann headline: 7 shots for 6 stories. The earlier two-anchor run `20261128-204859` did NOT do it — its shot 1 is a proper intro line. `_shot_check` already refuses a narration line that repeats an earlier one (word overlap ≥ .75), but these two are paraphrases: *"Anthropic's Claude claims to have proved the Riemann Hypothesis"* / *"Anthropic's Claude claims proof of Riemann Hypothesis"* — and the `about` field is the honest signal, not the words: both say `Anthropic`. Fix: the opening shot carries an intro, not a story, and no two shots carry the same `about`.
+
+**The place is redrawn under the subjects** *(one observation, cause NOT yet proven)*. The desk changes shape between shots — glass and angular in shot 2, white and oval in shot 3 — although shots 2–7 all compose on the SAME plate (`plate:studio:medium`, one upload). `ACTION_RULE` already forbids this in as many words (*"never the place — … describing either one again overrides it"*) and the writer ignored it: shot 3's subject reads *"sits on the right side of the sleek white curved desk"*. So the instruction exists and is unenforced.
+- Proposed fix, in the idiom `_shot_check` already uses for `about` and `repeat`: take the place's own descriptive words (its `appearance` from `recurring`, minus its name), and if `scene.subject` uses **two or more** of them, re-ask once. Two, not one, because `ACTION_RULE` explicitly wants "where they stand" — *"turns toward the desk"* is a position and must survive, *"the sleek white curved desk"* is a description and must not. Shot 3 used three (`white`, `curved`, `desk`). Asked once per shot so it can never fail a video (rule 7). Side benefit: `film.action` is cut to `ACTION_CHARS` 150, and in shot 3 the desk description ate the budget and *"The Male News Anchor sits on the left"* was truncated away entirely.
+- **DO NOT BUILD THIS UNTIL IT IS PROVEN.** One observation only. Probe first: recompose shot 3's keyframe twice on the same plate and seed, once with the action as written and once with the place words removed, and LOOK at both. If the desk still changes, the cause is elsewhere and the rule would have been added for nothing.
+
 #### B0.7 Latent bugs found by audit, not yet observed to fire
 
 Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `director.py` 317–375 / 742 / 819, `pipeline.py` stage order, `cli.py`, `jobs.reference_paths`. (`verify.py` is the OLD path's checker and is not used here at all.)
