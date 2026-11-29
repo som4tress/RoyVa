@@ -738,7 +738,20 @@ Earlier, from B2 (Wan tuning, still valid): Sage 2 (**CK attention beat it ~7%**
 
 **Hardware, if the owner asks again (he has, twice).** 12 minutes for 30 s is the current floor on one 3090 with every software lever already pulled. A **second 3090** (~$1,300–2,000 used) would roughly halve the clip stage, ~12 min → ~6.5 min, but ONLY after dual-GPU dispatch is written — the pipeline today assumes one device and batches to load each model once. A **4090** (~$3,100–3,400) gets to about the same place for no code change. Neither reaches the "30 s in 5 minutes" the owner asked about.
 
-**Still open with the owner:** a regression suite that runs one video of each SHAPE (photo-reference stroll, drawn-cast story, narrated news, song-only) and checks the thing each shape is for — proposed after he said *"everytime I throw a new usecase you come back with regressions"*. He has not said yes. It is the right answer to that complaint: every regression in this stretch was a shape that nothing re-ran.
+#### B0.8a The suite by SHAPE — the standing answer to "every time I throw a new use case you come back with regressions"
+
+Every regression in this stretch was a shape nothing re-ran, and the two-anchor news bug was a shape that had **never** run. So the suite is a list of shapes, not of requests, and each entry says what it is FOR. The owner added the last three on 2026-11-29. Scripts: `rerun_all.sh` (the first three) and `rerun_new.sh`. Each shape runs TWICE, because the news bug only appeared because the director varied between two runs of the same request.
+
+| shape | request | what only this one tests |
+|---|---|---|
+| **stroll** | a couple from a photo walking a city, song | photographed subjects; the SHARED crop (`separate()` refuses to part them, so both take one slot); likeness end to end |
+| **leo** | a photo dog + a drawn character across several places | a photo asset and a drawn asset in one frame; many plates; the pair order |
+| **news** | two drawn anchors, one studio, taking turns | two narrators alternating; `narrated` vs "no music"; the slot order, which decides left/right completely here |
+| **dancers** | a couple dancing to a ballad in a ballroom | TWO DRAWN SUBJECTS OF THE SAME KIND, touching, in ONE place — the news desk's geometry without a desk, so the real test of the slot order outside news, and the hardest case for `twinned` |
+| **panchatantra** | a narrated story from the Panchatantra | a narrated STORY whose subjects are ANIMALS: the genericity rule on the narrated path, and duplicates among look-alikes |
+| **sherlock** | Sherlock Holmes investigating the Jensen saga, narrated | a drawn single subject carrying RESEARCHED material across several places — news has research but one room, Leo has many places but no research; also `about`, each line naming its subject |
+
+What to read afterwards, per run: `N keyframe(s): N clean` (and any `PUBLISHED WITH PROBLEMS`), the `subjects in slot order` lines, `streams: video audio`, and `narrated` / `narrators` from the storyboard. Then OPEN the video — rule 10.
 
 **HOW TO MEASURE ANYTHING HERE, or you will get a wrong answer.** Three of today's numbers were wrong on the first attempt, all for the same two reasons:
 1. **Use a unique prompt for every render.** ComfyUI caches by node inputs, so repeating a prompt with the same slots serves a cache hit — that alone invented a fake "55% saving" for smaller keyframes.
