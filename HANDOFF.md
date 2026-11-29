@@ -8,7 +8,7 @@ One file for everything: the household assistant (Lares, repo name RoyVa) and th
 |---|---|
 | 0 | Resume in two minutes, new-machine setup, standing owner rules |
 | A | Lares / RoyVa: A1 current picture, A2 bug log, A3 early dev notes, A4 session log 2026-11-08..10, A5 image skill and the agents idea (2026-11-11) |
-| B | img_video agent: B0 current state (2026-11-19), B1 full log and reference, B2 Wan / ComfyUI optimization on the 3090 |
+| B | img_video agent: **B0 current state (2026-11-28) — start here**, B0-old (2026-11-19), B1 full log and reference, B2 Wan / ComfyUI optimization on the 3090 |
 
 ## Part 0. Start here
 
@@ -510,31 +510,160 @@ Suggested next steps for the new session:
 
 ### B0. Current state (2026-11-28) — READ THIS FIRST, everything below B0 is older
 
-**The picture path was rebuilt on 2026-11-27/28.** A request now becomes: script -> ASSETS made once -> a keyframe per shot composed from those assets -> clips (unchanged) -> narration/music/assembly (unchanged).
+**Status.** Committed 2026-11-29. No deploy is needed: agent changes are live on the next request (the MCP spawns a fresh agent per call); `deploy.sh` is only for gateway, bridge or MCP changes. `scripts/check.sh` is green end to end — 470 agent tests, 36 wrapper, and the gateway/bridge suites.
 
-**Assets (the whole idea).** Identity lives in a PICTURE, never in words.
-- A subject the user photographed is CROPPED out of the photo and MATTED (rembg u2net, CPU, ~1 s, `[matte] python` venv at `runtime/matte`, worker `img_video/matte_worker.py`), then stood on a plain grey canvas. Its pixels are never redrawn. Generating a "character sheet" from a photo invented a different person - measured twice.
-- A subject with no photo is DRAWN once, alone, and CHECKED (one subject, plain background, matches its words); best of `[edit] asset_candidates` kept.
-- Every place is DRAWN once, empty - the "plate".
-- Anything the REQUEST adds to a subject (gloves) is applied ONCE to its asset, by one Qwen-Image-Edit pass on the already-matted picture, so a bad edit cannot cost the face.
+**The path.** request → script → **assets made once** → one keyframe per shot composed from those assets → clips → narration / music / assembly. Everything from clips onward is unchanged. Videos only, switched by `[director] assets`; off restores the old long-per-shot-prompt path.
 
-**Keyframes.** Composed by Qwen-Image-Edit 2511 (int8, on the box since 11-27) through `TextEncodeQwenImageEditPlus`, which labels references "Picture 1/2/3" - the only open model with addressable binding. Picture 1 = the plate, Pictures 2-3 = the subjects. Drawn at ~1328x744 (native) and downscaled for the clip: fine detail survives and it costs nothing. `[edit] candidates` tries per shot; each candidate is checked by stacking the shot's assets ABOVE the frame in one image and asking the local vision model whether each subject is still the same creature, plus strangers / place / cut-off. If every candidate has an identity problem the shot is retried simplified to one subject; if that fails too the best is published and marked `published_with_problems` in verify.json.
+---
 
-**Switches.** `[director] assets` (on) - off restores the old long-per-shot-prompt path. `[edit]` holds the model, LoRA (2509 Lightning 4-step works on 2511), steps 4, cfg 1.0, keyframe size, candidates.
+#### B0.1 The asset contract
 
-**Measured, 2026-11-27/28.** Prompt cap is 5000 both sides (ramp to 3994 clean, no trip). Keyframe ~25-33 s at 4 steps. Leo + Harry: 3/7 clean before the audit fixes, 34/35 across five runs after. Paris stroll with the cast split into two subjects: 7/7 clean, first candidate every time.
+Everything else serves this one idea: **identity lives in a PICTURE, never in words.** An asset is the picture every shot of that subject copies, so it must be:
 
-**Rules proven the hard way (do not undo):**
-1. CROP a photographed subject, never redraw it. 2. Apply additions once to the ASSET. 3. NAME a reference slot and never describe it - but a SUBJECT's slot must also say WHAT it is ("Leo, chocolate labrador, floppy ears"), or the model keeps the colour and invents the breed. Only the PLACE is left undescribed. 4. Draw keyframes at native resolution. 5. A posed keyframe is fine - Wan supplies the motion. 6. EVERYTHING IS A SUBJECT - person, dog, car, product. No prompt may say "person", "face", "hair", "clothing", "head" of a subject in general. 7. A formatting limit must never fail a job - cut instead (two whole videos died this way). 8. Chaining is dead: every vendor exposes it, none recommends it, and a measured 10-link test showed detail at ~61% by clip 4.
+| | | enforced by |
+|---|---|---|
+| **one subject** | or one group that no rectangle can part, shared by its members | `separate()` + `overlap_groups()`; `check_asset(expect=)` |
+| **whole** | nothing cut off by the asset's own frame | edge test, `EDGE_MAX` 0.20 |
+| **plain background** | nothing of the original room or scene | rembg (photo) / `sat`+`detail` measurement (drawn) |
+| **tight** | the subject fills it, so both paths hand over the same scale | `crop()` to the box + 6% pad |
+| **pixel-exact, if photographed** | never redrawn, not once | no generative step on the subject |
 
-**OPEN, highest value first.**
-1. **A crop box can clip the subject's head**, and then its asset has no face, so every shot invents one. This is the live cause of "my face is heavily distorted". Fix: pad the box generously vertically (matting now removes whatever extra the box catches, so a loose box is free) while keeping horizontal separation strict, and re-cut if the matted subject touches the top edge.
-2. The compose step still RE-DRAWS a subject; matting only guarantees the reference. The one thing measured to preserve identity exactly is compositing - paste the matted cut-out into the plate and run a low-denoise pass only to blend the light (tested on Leo: his ears survived). Cost: the pose freezes as in the photo.
-3. Props travel from the photo into every shot (the wine glasses).
-4. Close shots sometimes lose the place; direction of travel in clips is unreliable.
-5. The checker over-fires on a crowd the script legitimately asked for.
+A subject is **anything** — a person, a dog, a car, a soap bottle. No prompt or check may name a body part.
 
-**Deleted on 2026-11-27 (do not look for them):** the `take` engine, `takes.py`, `wan_svi.py`, all clip chaining, `verify.check`/`fix_prompt`/`check_size`, the `[verify]` config. One director path only.
+#### B0.2 How an asset is made
+
+**Photographed subject.** The local vision model boxes every subject (`BOXES_ASK`, 0–1000). `separate()` parts overlapping boxes, but **refuses a one-sided cut that would take more than `MAX_CUT` (0.35) of the wider box** — that is an amputation, not a separation. Whatever still overlaps is grouped by `overlap_groups()`, cropped ONCE to its `union()` box, and **shared**: a sharing character gets no picture of its own and is never drawn from words, and in the keyframe the group takes one slot named for everyone in it (`Picture 2 is Me and Wife`). The crop is then MATTED — rembg u2net, CPU, out of process (`[matte] python`, `runtime/matte`, `img_video/matte_worker.py`) — and stood on flat grey `0xBEBEBE`. Its pixels are never redrawn.
+
+**Drawn subject** (no photo). Drawn once, alone, at `[edit] asset_width x asset_height` = 480×854, with `CHAR_PROMPT`, which asks both that the subject be alone on plain light grey *and* that the entire subject sit inside the frame with empty background above and below. It is then **measured, never matted** (`filmset.inspect` → `matte_worker.py --inspect`, no rembg, 0.03 s): frame saturation, frame flatness, a subject mask taken as "not the background", and that mask's bounding box. If the background is not the plain grey asked for (`sat` > `SAT_MAX` 14, or `detail` > `DETAIL_MAX` 1.5) it raises `ASSET_BG` and is **redrawn** — up to `[edit] asset_candidates` tries. If it is clean it is **cropped to its subject** with the same 6% pad the photo path uses. The cut-off and background tests run BEFORE that crop, because afterwards the subject is meant to reach the edges.
+
+**Place.** Drawn once, empty of every subject — the "plate". Cropped per framing (`PLATE_KEEP`) so a close shot does not show the whole place.
+
+**Addition.** Anything the REQUEST adds to a photographed subject ("wearing gloves") is applied ONCE to the asset by a single Qwen-Image-Edit pass on the already-matted picture, so a bad edit cannot cost the face. Only what the USER wrote reaches it (`said_by_user`), never the writer's own description.
+
+#### B0.3 Keyframes and the checks
+
+Composed by Qwen-Image-Edit 2511 (int8) through `TextEncodeQwenImageEditPlus`, which labels references "Picture 1/2/3" — the only open model with addressable binding. Picture 1 = the plate, Pictures 2–3 = the subjects. Drawn at ~1328×744 (native) and downscaled for the clip: fine detail survives and it costs nothing. `[edit] candidates` (5) per shot; the first clean one wins.
+
+Each candidate is checked by stacking the shot's assets ABOVE the frame in one image (`check_sheet`) and asking the local vision model (`CHECK_ASK`):
+
+- `same` — is each subject the same thing as its reference
+- `strangers` — subjects present that are not a reference
+- `twinned` — **the same subject appearing more than once** (`strangers` cannot see this: a second Harry Potter *is* a reference)
+- `figures` — how many separate subjects, asked but never failed on (it would false-fire on a crowd the script wanted)
+- `place_ok`, `cut_off` (top edge of the frame only)
+
+`same`, `strangers` and `twinned` are `IDENTITY` problems and `cost()` weighs them above any framing nit. If every candidate has an identity problem the shot is retried simplified to the first group with a plain action; if that fails too, the best is published and marked `published_with_problems` in `verify.json`.
+
+#### B0.4 Rules proven the hard way — do not undo
+
+1. **CROP a photographed subject, never redraw it.** A redraw invented a different person — measured twice.
+2. **Apply additions once, to the ASSET.**
+3. **NAME a reference slot; a subject's slot also says WHAT it is** ("Leo, chocolate labrador") or the model keeps the colour and invents the breed. Only the PLACE is left undescribed — describing it overrode its plate.
+4. **Draw keyframes at the edit model's native ~1 MP (1328x744).** Not for detail — for INSTRUCTION FOLLOWING. Measured 2026-11-28 on job `20261128-165907` shot 4, same prompt, same slots, same seed, only the size changed: at 1328x744 the couple is composed into the London plate; at 1152x648, 1024x576 and 832x480 the model **ignored the plate and kept the subjects' own photo background** (the night balcony from `ref1.jpg`) — 3 of 3 smaller sizes. Off-native, instruction-following degrades before detail does. It is also very nearly free in time, so there is nothing to trade: measured properly (unique prompt per render so nothing is served from ComfyUI's cache, warm-up discarded, 3 rounds) **1328x744 = 23.7 s, 1152x648 = 23.0 s, 896x504 = 22.2 s** — halving the pixels saves 1.5 s. Do NOT spend effort making the model faithful at a smaller size: at 0.75 MP it would buy 0.7 s a keyframe, about 5 s a video. The cost lives in the reference encode (~5.1 s per connected picture) and fixed overhead, not in the latent.
+  - A WRONG number was published here first and is worth remembering: an earlier probe reported 30.0 s at native against 13.6 s at 1152, a "55% saving" and a "cliff above 0.75 MP". Both were artifacts — that probe rendered every size from ONE prompt and ONE set of slots, so only the first (native) paid the real cost and the rest were ComfyUI cache hits, and the first also carried the model load. Any timing probe here must use a unique prompt per render and discard the warm-up.
+5. **A posed keyframe is fine** — Wan supplies the motion.
+6. **EVERYTHING IS A SUBJECT.** No prompt may say "person", "face", "hair", "clothing", "head" of a subject in general.
+7. **A formatting limit must never fail a job — cut instead.** Two whole videos died this way.
+8. **Chaining is dead.** A measured 10-link test showed detail at ~61% by clip 4.
+9. **Never rate a model's output when you can decide whether to run it at all.** See `MATTE_KEEP` below.
+10. **Look at the artifact before saying anything about it.** Every wrong conclusion in this section was a log line or a number believed instead of a picture opened.
+11. **Speech and music are separate decisions, and the planner must be told so.** A news request ending *"factual reporting, no music"* was planned `narrated: false` 1 time in 8 — the whole video came out with NO AUDIO STREAM — while the same request without those two words never was. The planner read "no music" as "no sound". `NARRATED_FIELD` in `pipeline.py` now says it outright; 0 of 8 after. Re-measured on the other shapes so the clause cannot have gone the other way: a stroll and a Leo request stayed `narrated: false` 4 of 4 each, the news request `true` 4 of 4. Whenever a planner field is widened, check the shapes it was NOT meant to change.
+
+#### B0.5 Beliefs that were DISPROVED — do not re-apply
+
+- ~~"A crop box clips the subject's head; pad generously vertically."~~ **Wrong axis and the fix would have made it worse.** The clipping was HORIZONTAL: `separate()` cut the wider box back to its neighbour's edge, taking 45% of it and the owner's head with it (he leans toward her). Measured on job `20261128-124246`: right edge 51.5% subject, top and bottom 0.0%. "Keep horizontal separation strict" *was* the bug.
+- ~~"34/35 keyframes clean across five runs."~~ **Not a quality number.** "Clean" never included "each subject appears exactly once", and a scan of 160 keyframes found 8 (5%) holding a duplicate that nothing ever reported.
+- ~~"Nothing to matte: a drawn asset is already alone on grey."~~ Over-corrected into ~~"matte a drawn asset like a photo"~~, which is **also wrong**. 27 of 29 drawn backgrounds are already plain, so rembg has nothing to remove and only subtracts: it deleted a bare tree's every branch, welded a hard halo onto smoke / a wire chair / a white cat, and bit a chunk out of a chrome sphere whose reflection matched the backdrop.
+- ~~`MATTE_KEEP` — "rate rembg's output by how much of the drawn picture it kept."~~ Implemented, then removed as useless: the SAME tree scored 0.10 on one seed and 2.52 on another, and every subject the owner spotted by eye passed it comfortably.
+- ~~"Port `verify.check_picture`'s per-name count to catch duplicates."~~ Measured on the very frame holding two Harry Potters, it answered `Harry Potter: 1`, and on a clean frame `Leo: 2, Harry: 0`. Per-name attribution does not work; count figures first, then ask whether one is repeated.
+- ~~"Matting a drawn asset is what fixed Harry."~~ It was not. The framing sentence in `CHAR_PROMPT` plus the 854 canvas fixed it (0/3 whole before, 7/7 after, across a person, a car and a dog). Matting was bundled in on an unmeasured convergence argument and later measured harmful.
+
+#### B0.6 Open, highest value first
+
+1. **The compose step still RE-DRAWS a subject** — the asset guarantees only the reference. *(measured)* The one thing shown to preserve identity exactly is compositing: paste the matted cut-out into the plate and run a low-denoise pass to blend the light only (tested on Leo: his ears survived). Cost: the pose freezes as in the photo. This is why likeness is "recognisably you", not "photographically you".
+2. **`CHECK_ASK`'s `same` judgement is unreliable.** *(measured)* Job `20261128-164736` published two correct frames as "Harry Potter does not match their reference". A/B on that frame, 5 asks each: tightened reference 4/5 MISMATCH, untightened 5/5 — so the tightening is exonerated and the checker is simply wrong. Costs 5 candidates per affected shot.
+3. **A faceless keyframe makes Wan invent a stranger** *(measured, 2026-11-28, job `20261128-181602` clip 6 — owner spotted it: "one clip where the pictures changed faces dramatically")*. The director wrote `"A close-up shot focusing on the intertwined hands of the Husband and Wife"`; the keyframe faithfully shows hands and waists with BOTH HEADS OUT OF FRAME; Wan then had no face to preserve and ended the clip on two completely different people. Three gaps, in order of how early they act: (a) nothing stops the writer asking for a shot that shows no face of a PHOTOGRAPHED subject, in a video whose whole point is their likeness; (b) `cut_off` rejected candidate 1 for exactly this and then passed candidate 2 with the same framing — the same unreliable judgement as `same`; (c) the asset path has no equivalent of the OLD checker's `FACING_ASK` (still in `verify.py`: "true when the camera sees the face of X ... false when any of them is seen from behind or is hidden"), which existed so each photographed subject shows its identity. Same pattern as the duplicate count: a capability the old path had and this one dropped. NOT fixed.
+4. **Props travel from the photo into every shot** *(measured — the wine glasses)*. `CLEAN_PROMPT` says "nothing held", but the matte-with-no-addition path skips that edit entirely.
+4. **`subject_label` carries the full appearance** *(inferred, not applied)* — `Picture 3 is Harry Potter, Young adult male, slim build, round wire-rimmed glasses…` describes in words what the connected picture already shows, a second competing source of identity, and for a drawn asset it is the very prompt that drew it. Proposal: first clause only, ~40 chars. Note Leo is described too and never duplicated, so this is secondary.
+5. **Close shots lose the place; direction of travel in clips is unreliable** *(not assessed)*.
+6. **The checker over-fires on a crowd the script legitimately asked for** *(inferred — `figures` is deliberately not failed on for this reason)*.
+
+#### B0.7 Latent bugs found by audit, not yet observed to fire
+
+Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `director.py` 317–375 / 742 / 819, `pipeline.py` stage order, `cli.py`, `jobs.reference_paths`. (`verify.py` is the OLD path's checker and is not used here at all.)
+
+- **A4** `_crops` never checks that the box count matches the character count. A surplus character silently gets the WHOLE photo, is not in `cropped`, so it is never matted and falls through to the generative redraw this phase exists to prevent.
+- **A12** The box NAMES the vision model returns are thrown away — binding is purely positional, so ONE extra box (a passer-by, a statue, a reflection) shifts every character onto its neighbour's crop. The model is already being asked for the information that would prevent it.
+- **A13** A photo that cannot be described becomes one subject (`director.py:355`), so a two-person photo yields a one-character story using the whole photo — the redraw path again.
+- **A5** `ids[:MAX_IN_SHOT]` silently drops the third and later subject of a shot, unlogged.
+- **A6** The simplified retry publishes a one-subject frame for a multi-subject shot.
+- **A7** `cut_off` watches only the TOP edge of the FRAME; side and bottom are invisible.
+- **A8** Both checkers return `[]` (= clean) on any exception, so a dead vision model is indistinguishable from "7/7 clean".
+- **A10** `_rank` ties fall back to the description list order, which its own docstring calls unreliable.
+- **A11** `assets()` takes `min(...)` of a character's subject indices for a photo.
+
+#### B0.8 Evidence — check any claim above yourself
+
+| what | where |
+|---|---|
+| the headless asset and the false "7/7 clean" | job `20261128-124246` |
+| the merge fix working on the same photo | job `20261128-141956` |
+| two Harry Potters published as clean | job `20261128-144809`, shot 1 |
+| the suite on everything (Leo 7/7, 5/7; London 7/7, 7/7; 0 duplicates in 28) | jobs `20261128-164032`, `-164736`, `-165907`, `-170511` |
+| per-asset `edges`, `problems`, `twinned` | each job's `verify.json` |
+| what the checker was actually shown | each job's `assets/checkNN_*.png` |
+| the six 640x368 runs the timing table is from | jobs `20261128-194127`, `-195232` (stroll), `-200516`, `-201911`, `-212641` (Leo + Harry), `-211438` (news) |
+| the silent news video, and the fix holding | job `20261128-203137` (no audio stream) vs `20261128-204859` and `-211438` (audio, two narrators, speakers alternating male/female) |
+
+**Wan steps stay at 4 (owner, 2026-11-28: "not worth it").** Measured on 2 clips of job `20261128-185716`, same keyframes and seeds, only the step count changed: 4 steps **75.4 s/clip** (job A 71.5 s, job B 79.2 s), 3 steps **64.7 s/clip** (job A 49.5 s, job B 79.9 s). ~66 s off a 30 s video, about 6% - and the LoRA is distilled FOR 4 steps, so the 3-step run is off-spec. Unexplained and worth knowing: only the HIGH-noise pass got faster; the low-noise pass did not move at all. If job B could be made to honour the step count too the saving would roughly double, so that is the thing to look at, not the step count itself. (An earlier estimate of 107 s from the per-step profile was too high - the third estimate today that measurement cut down.)
+
+**Clips are rendered at 640x368 (owner, 2026-11-28: "640 looks reasonably ok").** `[takes] wan_width/wan_height`, was 832x480. The aspect is held, so a clip never changes its picture's shape; the final video is still 1280x720, so clips are upscaled — this is a quality call the owner made by watching clips, not a free win. Measured **52.4 s per clip against 74.5 s** (-30%). Unlike the step count, BOTH Wan passes scale with pixels here.
+
+**End-to-end, as shipped at 640x368 (six full 30 s videos, 2026-11-28 evening).** Each is seven shots.
+
+| stage | time | note |
+|---|---|---|
+| research + director | 119–168 s | CPU/LLM; overlapped with the pictures |
+| pictures (7 keyframes) | 229–353 s | the variance is retried candidates, not size |
+| clips (7) | **273–277 s** | was 472–475 s at 832x480 |
+| voice (narrated videos only) | ~71 s | overlapped with the clips |
+| assembly | ~34 s | was ~56 s |
+| **whole video** | **~12 min** | was 15–17.5 min |
+
+A 30 s video is about 12 minutes; a 60 s video about 22–25. The owner has been told this and called it slow — see the hardware note in B0.6/open items. All six runs were 7/7 clean except one at 6 clean + 1 simplified.
+
+**Measured constants, and what breaks if you change them:** `MAX_CUT` 0.35 (above it a cut amputates), `EDGE_MAX` 0.20 (subject lying along an edge = the rectangle cut it), `SAT_MAX` 14 / `DETAIL_MAX` 1.5 (drawn background is not the plain grey asked for; a smooth studio gradient must still pass), `MIN_ALPHA` 0.01 (rembg found nothing), `asset_height` 854 (640 gave a portrait cropped at the thigh, 3 of 3).
+
+**Deleted on 2026-11-27 — do not look for them:** the `take` engine, `takes.py`, `wan_svi.py`, all clip chaining, `verify.check` / `fix_prompt` / `check_size`, the `[verify]` config. One director path only.
+
+#### B0.9 MEASURED AND SETTLED — do not test these again
+
+Every line here was measured on this box on 2026-11-28 with the current code. Re-running any of them is wasted 3090 time.
+
+| Idea | Verdict | The number |
+|---|---|---|
+| Draw keyframes smaller than native 1 MP | **dead, twice over** | Time: 1328x744 **23.7 s**, 1152x648 **23.0 s**, 896x504 **22.2 s** — halving the pixels saves 1.5 s. Quality: below native the model IGNORES the plate and keeps the subject's own photo background (3 of 3 smaller sizes). |
+| `QwenImage21Cache` (KV cache device/quantisation) | **no effect** | auto/int8 **12.2 s** vs none **12.5 s** over 3 rounds. The node's "speeds up when memory starved" does not apply here. |
+| Wan 3 steps instead of 4 | **rejected by owner** | 64.7 s vs 75.4 s per clip = ~66 s on a 30 s video (6%), and the LoRA is distilled FOR 4 steps. See the note above. |
+| Parallelise the picture and clip stages | **impossible, and would be worse** | One GPU. Interleaving would swap ~14 GB of weights per shot; the current batching exists to load each model once. The CPU work (director, voice, song, assembly) is ALREADY overlapped with the GPU. |
+| Rate rembg's output to decide if it ruined a drawn asset (`MATTE_KEEP`) | **built, then deleted** | The SAME tree scored 0.10 on one seed and 2.52 on another. Rating the output cannot work; deciding whether rembg runs at all does. |
+| Matte a drawn asset at all | **dead** | 27 of 29 drawn backgrounds are already plain. rembg deleted a tree's branches, haloed smoke/wire/fur, and bit a chunk out of a chrome sphere. |
+| Port `verify.check_picture`'s per-name counts to catch duplicates | **dead** | Asked of the frame holding two Harry Potters it answered `Harry Potter: 1`; on a clean frame `Leo: 2, Harry: 0`. Count figures first, then ask whether one is repeated. |
+| Clip resolution below 832x480 | **taken: 640x368** | 52.4 s vs 74.5 s per clip (-30%), ~155 s off a 30 s video. Owner judged the picture acceptable by watching. Do not re-litigate the size without showing him clips. |
+| Kernel-level / custom CUDA work | **wrong target** | Sampling is 71% of the clip stage and is ALREADY INT8 weights + INT8 CK attention + Triton + 4-step distilled LoRAs. The other ~29% is plumbing (model loads, reference encode, VAE decode, mux) and is where software can still act. |
+
+Earlier, from B2 (Wan tuning, still valid): Sage 2 (**CK attention beat it ~7%**), `--fast autotune` (287.3 vs 289.4 s), torch.compile (CK attention's `__dlpack__` breaks dynamo), pinned memory, VAE dtype.
+
+**Still untested and worth doing:** `--fast fp16_accumulation` (needs an owner restart; applies to Wan too, so both must be re-measured), a lighter VAE decoder (**VAEDecode is 55.4 s**, 12% of the clip stage), and **why the low-noise Wan pass ignores the step count** (79.2 s at 4 steps, 79.9 s at 3) — if it could honour it the step saving would roughly double.
+
+**Hardware, if the owner asks again (he has, twice).** 12 minutes for 30 s is the current floor on one 3090 with every software lever already pulled. A **second 3090** (~$1,300–2,000 used) would roughly halve the clip stage, ~12 min → ~6.5 min, but ONLY after dual-GPU dispatch is written — the pipeline today assumes one device and batches to load each model once. A **4090** (~$3,100–3,400) gets to about the same place for no code change. Neither reaches the "30 s in 5 minutes" the owner asked about.
+
+**Still open with the owner:** a regression suite that runs one video of each SHAPE (photo-reference stroll, drawn-cast story, narrated news, song-only) and checks the thing each shape is for — proposed after he said *"everytime I throw a new usecase you come back with regressions"*. He has not said yes. It is the right answer to that complaint: every regression in this stretch was a shape that nothing re-ran.
+
+**HOW TO MEASURE ANYTHING HERE, or you will get a wrong answer.** Three of today's numbers were wrong on the first attempt, all for the same two reasons:
+1. **Use a unique prompt for every render.** ComfyUI caches by node inputs, so repeating a prompt with the same slots serves a cache hit — that alone invented a fake "55% saving" for smaller keyframes.
+2. **Discard the first render.** It carries the model load (~17 s for the edit model, ~40 s for a t2i->edit swap). Comparing a cold render against warm ones invented a fake "cliff above 0.75 MP".
+3. **Look at the pictures, not only the clock.** The same probe that showed a 55% time saving also silently lost the plate.
 
 ### B0-old. Current state (2026-11-19; sources: the dated entries in B1)
 **What it is.** `agents/img_video/` turns a request into a picture set or a narrated video. Telegram -> bridge -> gateway (:8300) -> OpenCode -> MCP wrapper `mcp/img_video` -> agent -> ComfyUI on the 3090 box (container `comfyui-limited`, :8188). Pipeline: plan -> research (one question via the gateway, 21-54 s) -> director (local Qwen3.6-35B-A3B, thinking off) || pictures (streamed through a queue) -> storyboard -> voice (CPU Chatterbox) || clips (Wan 2.2 14B image-to-video, a two-job batch: A = high-noise expert, B = low-noise expert, INT8 ConvRot, 3 steps, LoRA lightx2v) -> ffmpeg assembly -> bridge delivery. CLI: `cd agents/img_video && python3 -m img_video run "<query>" --count 10 --aspect 9:16 [--video]`.
