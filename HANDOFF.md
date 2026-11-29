@@ -768,7 +768,20 @@ Every line here was measured on this box on 2026-11-28 with the current code. Re
 
 Earlier, from B2 (Wan tuning, still valid): Sage 2 (**CK attention beat it ~7%**), `--fast autotune` (287.3 vs 289.4 s), torch.compile (CK attention's `__dlpack__` breaks dynamo), pinned memory, VAE dtype.
 
-**Still untested and worth doing:** `--fast fp16_accumulation` (needs an owner restart; applies to Wan too, so both must be re-measured), a lighter VAE decoder (**VAEDecode is 55.4 s**, 12% of the clip stage), and **why the low-noise Wan pass ignores the step count** (79.2 s at 4 steps, 79.9 s at 3) — if it could honour it the step saving would roughly double.
+**Still untested and worth doing:** `--fast fp16_accumulation` (needs an owner restart; applies to Wan too, so both must be re-measured), a lighter VAE decoder (**VAEDecode is 55.4 s**, 12% of the clip stage), **why the low-noise Wan pass ignores the step count** (79.2 s at 4 steps, 79.9 s at 3), and the one below.
+
+**PARKED, reviewed and not yet measured (owner, 2026-11-29: "just make a note we can come to it later"): drop the keyframe graph's second text encoder.**
+`comfy.edit_workflow` builds TWO `TextEncodeQwenImageEditPlus` nodes — a positive one and a negative one with an empty prompt — and connects EVERY reference picture to both (`comfy.py:123` and the loop at 132). `[edit] cfg` is **1.0**, and ComfyUI skips the uncond pass entirely at cfg 1, so the negative side is encoded and then thrown away. The existing docstring already said "at cfg 1 it is not sampled, but the node pair is what the model's own template uses" — so this was known and its COST was never measured.
+- **How:** point the sampler's `negative` at a `ConditioningZeroOut` fed from the positive node. Our own FLUX text-to-image graph already does exactly this (`comfy.py:166`), so the pattern is in-house.
+- **NOT by wiring `negative` to the positive node itself.** It is cheaper and it works today, but positive == negative makes `cond - uncond` identically zero, so if anyone ever raises `[edit] cfg` above 1.0 guidance silently becomes a no-op with no error. `ConditioningZeroOut` keeps behaving correctly.
+- **Do not guess the saving.** The arithmetic does not close: the reference encode is ~5.1 s per connected picture (B0.4) and a keyframe connects three, so two encoders would be 30.6 s against a whole keyframe of 23.7 s. Either that 5.1 s already covered both nodes or something dedupes. Measure it: unique prompt per render, warm-up discarded, and **compare the IMAGES, not just the clock** — the whole claim is that the picture is unchanged.
+
+#### B0.7a Two prompt defects visible in any keyframe graph dump (2026-11-29, not fixed)
+
+Found while reviewing a dumped graph of job `20261129-084730`; both cost prompt budget and neither is the speed item above.
+
+- **A subject's description can appear TWICE.** `male_anchor`'s `look` was `"Male, 40s, … navy blue tie with subtle diagonal stripes, Charcoal grey suit, white dress shirt, navy blue striped tie"` — the decided detail and the `recurring` appearance concatenated. `female_anchor` in the same job had only one, so it is not uniform. This is B0.6's `subject_label` item made worse: two competing word-descriptions of a subject whose picture is already connected.
+- **`cut()` chops the action mid-sentence and it collides with the sentence that follows.** `ACTION_CHARS` is 150, and `compose_prompt` appends "The top of every subject is fully inside the frame." right after, producing `"…Her mouth moves as she articulates the The top of every subject is fully inside the frame."` Every keyframe whose action is long ends in a fragment like this. Cut at a sentence or clause boundary instead.
 
 **Hardware, if the owner asks again (he has, twice).** 12 minutes for 30 s is the current floor on one 3090 with every software lever already pulled. A **second 3090** (~$1,300–2,000 used) would roughly halve the clip stage, ~12 min → ~6.5 min, but ONLY after dual-GPU dispatch is written — the pipeline today assumes one device and batches to load each model once. A **4090** (~$3,100–3,400) gets to about the same place for no code change. Neither reaches the "30 s in 5 minutes" the owner asked about.
 
