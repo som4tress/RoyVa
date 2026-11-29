@@ -702,6 +702,40 @@ The owner: *"why is Leo standing and transitioning into a human so frequently �
 
 **What is NOT fixed, and is the older half of the problem:** the writer still asks for a pose that lifts a subject off its own stance in ~22% of shots, and the keyframe still renders it. 704x400 only makes that survivable — Leo is still upright on his hind legs in those clips, he is simply still a dog. Fixing the pose is a separate change at the writer, and it was deliberately NOT bundled here (the owner: *"don't pile changes upon changes to fix a regression"*).
 
+#### B0.6d The stage test, 2026-11-29 — START HERE IN A NEW SESSION
+
+The owner asked to test the DIRECTOR and PICTURE stages without making videos, after three regressions in one morning. That is now tooling, not a one-off, and it found two real defects in under an hour where a full suite would have taken three.
+
+**The tools (all in `agents/img_video/tests/`, all repeatable):**
+
+| | |
+|---|---|
+| `stagerun.sh` | runs every shape through `--stop-after direct` (no GPU) or `--stop-after images` (assets + keyframes, no clips/voice/assembly). `STOP=`, `N=` |
+| `stagecheck.py` | 10 assertions on a finished job, each one a thing that has actually broken here. **Validated against a known-bad job before being trusted** — it fails `20261129-083054` on exactly the two things that were wrong and passes the fix |
+| `dumpprompts.py` | writes out the exact asset / plate / keyframe prompts a job used, rebuilt with the pipeline's own functions. Nothing on disk holds the compose prompt, so this is how you read what was really sent |
+| `resprobe.py` | animates a finished job's keyframes at chosen sizes. `SIZES=640x368,832x480` |
+
+A full video is ~14 min; `--stop-after direct` is ~2 min and needs no GPU, `--stop-after images` ~7 min. **Do not run 12 videos to test a director change.**
+
+**Results, 6 shapes (director x2, pictures x1):**
+
+| shape | director | pictures |
+|---|---|---|
+| dancers | clean | **clean 10/10** — two drawn subjects of the same kind, touching, one place: the shape most likely to break, and it did not |
+| leo | clean | **clean 10/10** |
+| news | clean | the female anchor's drawn asset was cut at the bottom on ALL 3 attempts (40%, 30%, 28%) and shipped cut |
+| stroll | clean | shots 1 and 3 shipped with "the place does not match its plate"; shot 1 also "18 stranger(s)" |
+| sherlock | 3 shots named a dropped subject (cast of 3) | shot 4 shipped with "the place does not match its plate" after 5 tries |
+| panchatantra | 7 of 7 shots named a dropped subject (cast of 4) | shot 6 twinned on attempt 1, clean on retry |
+
+**FINDING 1 — a cast bigger than TWO is broken (A5, and this is the one to fix first).** `MAX_IN_SHOT` is 2 because the edit model has three picture slots and Picture 1 is the plate. The writer names four animals; `mentioned()` correctly adds them all; `shot_spec` then truncates to two **silently**; the dropped two are still named in the action and the motion, so they are invented from words — a different creature every shot. Exactly the symptom the owner reported for the news anchors, a different cause.
+- **It is NOT a regression and NOT from the `mentioned()` change.** Verified by running the OLD matcher against the same 14 shots: identical output on 14 of 14. These names ("The Lion", "Alice Huang") were always matched. It fired now only because panchatantra and sherlock are the FIRST shapes with a cast over two — every earlier shape has exactly two.
+- **Fix:** the two-subject limit is permanent, so the SCRIPT must respect it instead of the pipeline truncating behind its back. Tell the writer a shot holds at most two subjects, and have `_shot_check` re-ask when a scene names more — the machinery that already re-asks for a repeated narration line.
+
+**FINDING 2 — a drawn asset can exhaust its retries and ship broken.** `[edit] asset_candidates` is 3. All three draws of the news female anchor were cut off at the bottom, and the third was used anyway, so every keyframe of her was composed from a truncated reference. `EDGE_MAX` caught it correctly; nothing acts on the result. Decide what should happen: more candidates, a fallback framing, or failing the asset loudly.
+
+**SUSPECT, not yet established — `place_ok` may be as unreliable as `same` and `cut_off`.** 11 of the 12 failed candidates above are "the place does not match its plate", and stroll shot 3 failed all five that way. Keyframes visibly DO sit in their plates, so this smells like open item 2 again, but **nobody has opened those frames yet** — do that before changing anything. A/B it the way `same` was A/B'd.
+
 #### B0.7 Latent bugs found by audit, not yet observed to fire
 
 Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `director.py` 317–375 / 742 / 819, `pipeline.py` stage order, `cli.py`, `jobs.reference_paths`. (`verify.py` is the OLD path's checker and is not used here at all.)
@@ -709,7 +743,7 @@ Read line by line on 2026-11-28: `filmset.py` (all), `matte_worker.py`, `directo
 - **A4** `_crops` never checks that the box count matches the character count. A surplus character silently gets the WHOLE photo, is not in `cropped`, so it is never matted and falls through to the generative redraw this phase exists to prevent.
 - **A12** The box NAMES the vision model returns are thrown away — binding is purely positional, so ONE extra box (a passer-by, a statue, a reflection) shifts every character onto its neighbour's crop. The model is already being asked for the information that would prevent it.
 - **A13** A photo that cannot be described becomes one subject (`director.py:355`), so a two-person photo yields a one-character story using the whole photo — the redraw path again.
-- **A5** `ids[:MAX_IN_SHOT]` silently drops the third and later subject of a shot, unlogged.
+- **A5 — NO LONGER LATENT, IT FIRED 2026-11-29. See B0.6d.** `ids[:MAX_IN_SHOT]` silently drops the third and later subject of a shot, unlogged.
 - **A6** The simplified retry publishes a one-subject frame for a multi-subject shot.
 - **A7** `cut_off` watches only the TOP edge of the FRAME; side and bottom are invisible.
 - **A8** Both checkers return `[]` (= clean) on any exception, so a dead vision model is indistinguishable from "7/7 clean".
@@ -775,6 +809,27 @@ Earlier, from B2 (Wan tuning, still valid): Sage 2 (**CK attention beat it ~7%**
 - **How:** point the sampler's `negative` at a `ConditioningZeroOut` fed from the positive node. Our own FLUX text-to-image graph already does exactly this (`comfy.py:166`), so the pattern is in-house.
 - **NOT by wiring `negative` to the positive node itself.** It is cheaper and it works today, but positive == negative makes `cond - uncond` identically zero, so if anyone ever raises `[edit] cfg` above 1.0 guidance silently becomes a no-op with no error. `ConditioningZeroOut` keeps behaving correctly.
 - **Do not guess the saving.** The arithmetic does not close: the reference encode is ~5.1 s per connected picture (B0.4) and a keyframe connects three, so two encoders would be 30.6 s against a whole keyframe of 23.7 s. Either that 5.1 s already covered both nodes or something dedupes. Measure it: unique prompt per render, warm-up discarded, and **compare the IMAGES, not just the clock** — the whole claim is that the picture is unchanged.
+
+#### B0.6e OPEN BUGS AND THE PLANNED FIX FOR EACH — the working list as of 2026-11-29
+
+Ordered as they should be done. Nothing here is started.
+
+| # | Open bug | Planned fix | Evidence |
+|---|---|---|---|
+| 1 | **A cast over 2: subjects dropped, then invented from the text** | Tell the writer a shot holds at most `MAX_IN_SHOT` subjects; `_shot_check` re-asks when a scene names more | B0.6d finding 1 |
+| 2 | **A drawn asset can exhaust its 3 candidates and ship cut off** | Owner's call: more candidates, a fallback framing, or fail the asset loudly | B0.6d finding 2 |
+| 3 | `cut()` chops the action mid-sentence and it collides with the line after | Cut at a sentence or clause boundary | B0.7a |
+| 4 | A subject's description is printed TWICE in the prompt | Stop concatenating the decided look with the `recurring` appearance | B0.7a |
+| 5 | The same story is read twice in one video | The opening shot carries an intro, not a story; no two shots share an `about` | B0.6b |
+| 6 | `place_ok` may be firing falsely | **Open the frames first.** A/B it as `same` was | B0.6d |
+| 7 | The place is redrawn under the subjects | **Probe first**, recompose one shot with and without the place words | B0.6b |
+| 8 | The keyframe graph encodes a negative conditioning it never uses | `ConditioningZeroOut`; measure the IMAGES as well as the clock | B0.9 |
+| 9 | A news request plans SILENT about 1 run in 5 | None yet — needs ~30 runs to establish a rate before any fix is judged | B0.4 rule 11 |
+| 10 | Off-stance poses, ~22% of shots | **Leave alone.** Survivable at 704x400: the subject rears but stays itself | B0.6c |
+
+**What is fixed and verified** (do not re-open): two subjects keeping their sides (B0.6a), the clip size (B0.6c), a character named in the text being put in the shot (B0.6d, and the news clips are clean after it).
+
+**Three fixes DIED under test on 2026-11-29 and must not be revived:** slot order by cast order (broke Leo), "no extra subject" in Wan's negative prompt (zero effect, frame for frame identical), and tightening `ACTION_RULE` against poses (the writer's rate never changed: 21.7% vs 28.6%, noise).
 
 #### B0.7a Two prompt defects visible in any keyframe graph dump (2026-11-29, not fixed)
 
