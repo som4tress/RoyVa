@@ -32,10 +32,24 @@ SOLO = json.dumps({"subjects": [{"at": "only", "look": "bearded man, white shirt
 BOXES = json.dumps({"boxes": [{"name": "Husband", "box": [100, 100, 500, 900]}]})
 
 
-def good_check(names): return json.dumps({"same": {n: True for n in names}, "strangers": 0, "place_ok": True, "cut_off": False})
+def good_check(names): return json.dumps({"same": {n: True for n in names}, "strangers": 0, "place_ok": True, "cut_off": False, "figures": len(names), "twinned": False, "identified": {n: True for n in names}})
 
 
-def bad_check(names, who): return json.dumps({"same": {n: (n != who) for n in names}, "strangers": 0, "place_ok": True, "cut_off": False})
+def twin_check(names):
+    """What the model says about a frame holding one subject TWICE: every reference matches and nothing is a stranger (the second copy IS a reference), which is exactly why
+    "strangers" could not see it - job 20261128-144809 shot 1 shipped two Harry Potters as clean."""
+    return json.dumps({"same": {n: True for n in names}, "strangers": 0, "place_ok": True, "cut_off": False, "figures": len(names) + 1, "twinned": True, "identified": {n: True for n in names}})
+
+
+def bad_check(names, who): return json.dumps({"same": {n: (n != who) for n in names}, "strangers": 0, "place_ok": True, "cut_off": False, "identified": {n: True for n in names}})
+
+
+def hidden_check(names, who):
+    """Every subject matches its reference, nothing is a stranger, nothing is cut off by the top edge - and yet the frame shows only a DETAIL of `who`.
+    Measured 2026-11-28 (job 20261128-181602 clip 6): the writer asked for a close-up on intertwined hands, the keyframe obeyed with both heads out of frame,
+    it passed as clean, and Wan - with no face to preserve - ended the clip on two different people."""
+    return json.dumps({"same": {n: True for n in names}, "strangers": 0, "place_ok": True, "cut_off": False,
+                       "figures": len(names), "twinned": False, "identified": {n: (n != who) for n in names}})
 
 
 def asset_check(how_many=1, plain=True, matches=True): return json.dumps({"how_many": how_many, "plain": plain, "matches": matches})
@@ -119,15 +133,43 @@ def prompt_of(wf):
     return next((str(n["inputs"].get("prompt") or "") for n in wf.values() if str(n.get("class_type", "")).startswith("TextEncodeQwenImage") and n["inputs"].get("prompt")), "")
 
 
-def fake_matte(cfg, src, dst, log=lambda m: None):
+def fake_matte(cfg, src, dst, log=lambda m: None, info=None):
     """What the matting worker leaves behind: the subject on a plain grey canvas of the crop's OWN size (that size is what the one edit is sized from, so it has to be real).
-    Mocked by default in every test here, the way the 3090 is: the real worker is a venv of its own and 0.3 s of CPU per call."""
+    Mocked by default in every test here, the way the 3090 is: the real worker is a venv of its own and 0.3 s of CPU per call.
+    `info` carries back how much subject lies on each edge; a clean cut-out touches none of them."""
     w, h = filmset.size_of(src)
     dst.write_bytes(png_bytes("gray", w, h))
+    if info is not None: info["edges"] = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
     return 0.1
 
 
-def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None, matte=fake_matte):
+def cut_matte(edge="right", share=0.515):
+    """A matting worker whose cut-out lies along one edge: the crop rectangle ran through the subject. 0.515 is the measured right edge of the headless asset of 2026-11-28."""
+    def m(cfg, src, dst, log=lambda m: None, info=None):
+        fake_matte(cfg, src, dst, log)
+        if info is not None: info["edges"] = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0, edge: share}
+        return 0.1
+    return m
+
+
+def fake_inspect(cfg, src, sat=0.6, detail=0.3, ink=0.2, edges=None):
+    """What filmset.inspect measures on a drawn asset: a plain grey frame, the subject nowhere near an edge.
+    Mocked by default like the 3090 and the matting venv: the real one is a subprocess, and the test fixtures are flat colour swatches."""
+    return {"sat": sat, "detail": detail, "ink": ink, "ink_box": [120.0, 80.0, 880.0, 920.0],
+            "ink_edges": edges or {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}}
+
+
+def cut_inspect(edge="bottom", share=0.975):
+    """A drawn asset that runs off its own frame: whatever CHAR_PROMPT asked for, the model framed it like a portrait."""
+    return lambda cfg, src: fake_inspect(cfg, src, edges={"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0, edge: share})
+
+
+def scene_inspect(cfg, src):
+    """A drawn asset whose background is a SKY, not the plain grey it was asked for (the rainbow: sat 75.2)."""
+    return fake_inspect(cfg, src, sat=75.2)
+
+
+def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None, matte=fake_matte, inspect=fake_inspect):
     """The picture stage with the 3090 mocked at comfy.run, so the real graphs (and the real prompts in them) are what the test sees.
     `fail` is a test on the graph's prompt: the box refuses that render, which is how a dead asset or a dead plate is played back."""
     graphs, uploads = [], []
@@ -139,7 +181,8 @@ def run_pictures(job, cfg=None, checks=None, boxes=BOXES, fail=None, assets=None
     look = vision(boxes=boxes, checks=checks, assets=assets)
     with mock.patch.object(comfy, "preflight"), mock.patch.object(comfy, "wait_until_free"), mock.patch.object(comfy, "edit_preflight"), \
          mock.patch.object(comfy, "run", side_effect=run), mock.patch.object(comfy, "upload", side_effect=lambda base, data, name: uploads.append((name, data)) or name), \
-         mock.patch.object(filmset, "matte", side_effect=matte), mock.patch.object(llm, "ask_about_image", side_effect=look):
+         mock.patch.object(filmset, "matte", side_effect=matte), mock.patch.object(filmset, "inspect", side_effect=inspect), \
+         mock.patch.object(llm, "ask_about_image", side_effect=look):
         render = pipeline._images(job, cfg or CFG, CAPS, pipeline.ListSource(job))
     return {"graphs": graphs, "uploads": uploads, "render": render, "asked": look.asked,
             "t2i": prompts(graphs, "TextEncodeQwenImage21"), "edit": prompts(graphs, "TextEncodeQwenImageEditPlus")}
@@ -245,6 +288,46 @@ class AssetsAreMadeOnce(unittest.TestCase):
         self.assertEqual(filmset.size_of(job.dir / "assets" / "char_hus.png")[0], 148)      # listed first but standing on the RIGHT: the second box
         self.assertEqual(filmset.size_of(job.dir / "assets" / "char_pal.png")[0], 42)
 
+    LEANING_BOXES = json.dumps({"boxes": [{"name": "x", "box": [100, 0, 850, 1000]}, {"name": "y", "box": [500, 0, 900, 1000]}]})
+
+    def test_two_subjects_no_rectangle_can_part_share_one_crop_and_one_reference_slot(self):
+        """MEASURED 2026-11-28 on the owner's photo: cutting the wider box back to its neighbour took his head off and every shot invented his face.
+        Now the pair is cropped WHOLE into one asset, which is what both of them are composed from - one picture, one slot, both names."""
+        mate = {"id": "pal", "name": "Pal", "origin": "named", "role": "the mechanic", "in": ["1.2"]}
+        job, _, _ = run_director([PHOTO_CHAR, mate], [["hus", "pal"]], subjects=self.TWO_SUBJECTS)
+        r = run_pictures(job, boxes=self.LEANING_BOXES)
+        self.assertTrue((job.dir / "assets" / "char_hus.png").is_file())
+        self.assertFalse((job.dir / "assets" / "char_pal.png").exists())                     # ONE crop of the pair, never two crops that each cut one of them
+        log = (job.dir / "log.txt").read_text()
+        self.assertIn("cannot be parted by a rectangle", log)
+        self.assertIn("shares one crop with Husband", log)
+        self.assertIn("WITH the 1 subject(s) it cannot be parted from", log)
+        self.assertFalse(any("Pal" in p for p in r["t2i"]), r["t2i"])                        # the one that shares is NEVER drawn from words: its face is in the picture
+        comp = [p for p in r["edit"] if "Put " in p]
+        self.assertTrue(comp, r["edit"])
+        self.assertIn("Picture 2 is Husband and Pal.", comp[0])                              # one slot, named for both and described for neither
+        self.assertNotIn("Picture 3", comp[0])
+        self.assertIn("Put Husband and Pal into", comp[0])
+        self.assertIn("exactly 2 subject(s)", comp[0])
+
+    def test_a_shared_crop_is_checked_for_everyone_it_holds_and_they_are_not_called_strangers(self):
+        """The London run of 2026-11-28 reported "1 stranger(s) in the frame" against a perfectly good shared asset, because the asset check always asked "is it ALONE?".
+        cost() weighs a stranger heaviest, so on the one-edit path that false failure would have burned every retry for nothing."""
+        mate = {"id": "pal", "name": "Pal", "origin": "named", "role": "the mechanic", "in": ["1.2"]}
+        job, _, _ = run_director([dict(PHOTO_CHAR, stated_look=""), mate], [["hus", "pal"]], subjects=self.TWO_SUBJECTS)
+        r = run_pictures(job, boxes=self.LEANING_BOXES, assets=[asset_check(how_many=2)])
+        self.assertTrue(any("2 subjects" in str(q) and "alone" not in str(q) for q in r["asked"]), r["asked"])      # the picture holds two, so two is what it is asked about
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertEqual((rows[-1]["ok"], rows[-1]["problems"]), (True, []))
+        self.assertEqual(rows[-1]["edges"], {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0})
+
+    def test_a_real_stranger_in_a_shared_crop_is_still_caught(self):
+        mate = {"id": "pal", "name": "Pal", "origin": "named", "role": "the mechanic", "in": ["1.2"]}
+        job, _, _ = run_director([dict(PHOTO_CHAR, stated_look=""), mate], [["hus", "pal"]], subjects=self.TWO_SUBJECTS)
+        run_pictures(job, boxes=self.LEANING_BOXES, assets=[asset_check(how_many=3)])
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertEqual(rows[-1]["problems"], ["1 stranger(s) in the frame"])      # a third subject in a crop of two is still one too many
+
     def test_a_photo_the_vision_model_cannot_place_is_used_whole_rather_than_redrawn(self):
         job, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
         r = run_pictures(job, boxes="not json")
@@ -278,6 +361,24 @@ class ACroppedSubjectIsMattedNotRedrawn(unittest.TestCase):
         self.assertEqual((rows[-1]["ok"], rows[-1]["problems"]), (False, ["1 stranger(s) in the frame"])); self.assertTrue(rows[-1]["kept"])
         self.assertIn("the matte is kept anyway with 1 stranger(s)", (job.dir / "log.txt").read_text())
 
+    def test_a_matte_lying_along_one_edge_says_so_because_the_crop_cut_the_subject_there(self):
+        """The failure that shipped as "7 of 7 clean" on 2026-11-28: the crop rectangle took his head off, and no vision model can see that - a headless torso
+        honestly IS one subject on a plain background. So it is measured in pixels: subject lying along an edge means the rectangle ran through it."""
+        job, _, _ = run_director([self.NO_ADD], [["hus"]])
+        run_pictures(job, matte=cut_matte("right", 0.515))
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertFalse(rows[-1]["ok"])
+        self.assertEqual(rows[-1]["problems"], ["the crop ran through the subject (right 52%)"])
+        self.assertEqual(rows[-1]["edges"]["right"], 0.515)                                   # the measurement itself is kept, not only the verdict
+        self.assertTrue(rows[-1]["kept"])                                                     # still the best asset there is: the alternative is the redraw this path exists to avoid
+        self.assertIn("PROBLEM - the crop ran through the subject (right 52%)", (job.dir / "log.txt").read_text())
+
+    def test_an_edge_the_subject_merely_touches_is_not_called_a_cut(self):
+        job, _, _ = run_director([self.NO_ADD], [["hus"]])
+        run_pictures(job, matte=cut_matte("left", 0.085))                                     # the measured clean neighbour of the same photo: 8.5% of one edge, which is a shoulder, not a cut
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "matte"]
+        self.assertEqual((rows[-1]["ok"], rows[-1]["problems"]), (True, []))
+
     def test_the_generative_edit_still_runs_when_the_request_adds_something_and_it_edits_the_matte(self):
         job, it, _ = run_director([PHOTO_CHAR], [["hus"]])
         self.assertEqual(it["assets"]["characters"][0]["add"], GLOVES)
@@ -289,18 +390,50 @@ class ACroppedSubjectIsMattedNotRedrawn(unittest.TestCase):
         self.assertIn("what the request adds, put on", (job.dir / "log.txt").read_text())
 
     def test_matting_that_fails_falls_back_to_the_generative_clean_and_says_why(self):
-        def dead(cfg, src, dst, log=lambda m: None): raise filmset.MatteError("rembg is not installed")
+        def dead(cfg, src, dst, log=lambda m: None, info=None): raise filmset.MatteError("rembg is not installed")
         job, _, _ = run_director([PHOTO_CHAR], [["hus"]])
         r = run_pictures(job, matte=dead)
         self.assertEqual(len([p for p in r["edit"] if p.startswith("Picture 1 shows one subject")]), 1)
         self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_raw_hus.png"], (job.dir / "assets" / "char_hus.png").read_bytes())            # the raw crop: there is no matte
         self.assertIn("matting failed (rembg is not installed); the background is cleaned by the model instead", (job.dir / "log.txt").read_text())
 
-    def test_a_subject_with_no_photo_is_drawn_exactly_as_before(self):
+    def test_a_drawn_subject_is_never_matted_because_it_has_no_background_to_remove(self):
+        """Two premises died here. The first was "nothing to matte: a drawn asset is already alone on grey" - which was then over-corrected into matting it like a photo. Measured over 29 drawn
+        assets on 2026-11-28: rembg has nothing to remove (27 of 29 backgrounds were already the plain grey CHAR_PROMPT asks for) and can only subtract - it deleted a bare tree's every branch,
+        welded a hard halo onto smoke, a wire chair and a white cat, and bit a chunk out of a chrome sphere whose reflection matched the backdrop. So the drawn path MEASURES instead of cutting."""
         job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
         r = run_pictures(job)
         self.assertEqual(len([p for p in r["t2i"] if "Pal" in p]), 1)
-        self.assertFalse(any(p.name.endswith("_matte.png") for p in (job.dir / "assets").iterdir()))      # nothing to matte: a drawn asset is already alone on grey
+        self.assertFalse(any(p.name.endswith("_matte.png") for p in (job.dir / "assets").iterdir()))      # rembg never touches it
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_pal.png"], (job.dir / "assets" / "char_pal.png").read_bytes())      # what every shot copies is the picture AS DRAWN
+
+    def test_a_drawn_subject_cut_off_by_its_own_frame_is_drawn_again(self):
+        """Nothing used to check that a drawn asset was whole, so a half figure became the reference every shot copied - and composing from a half figure is inventing a body, not placing a subject.
+        The mask for that test comes from "not the background", which needs no rembg and is reliable exactly because the background is plain."""
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        run_pictures(job, inspect=cut_inspect("bottom", 0.975))
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "drawn"]
+        self.assertIn("the crop ran through the subject (bottom 98%)", rows[0]["problems"])
+        self.assertFalse(rows[0]["ok"])
+        self.assertGreater(len([x for x in rows if not x.get("kept")]), 1)                               # it was drawn again rather than built on
+
+    def test_a_drawn_subject_that_came_back_as_a_scene_is_drawn_again_not_matted_away(self):
+        """The rainbow: asked for a plain light grey background, the model drew a SKY (frame saturation 75.2 against 9.1 for the next highest). Matting that was the worst option measured -
+        it kept 7% of the picture - and a redraw is the cure, which the asset loop already has."""
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        run_pictures(job, inspect=scene_inspect)
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "drawn"]
+        self.assertIn("the background is not plain", rows[0]["problems"])
+        self.assertGreater(len([x for x in rows if not x.get("kept")]), 1)
+
+    def test_a_photographed_crop_is_still_matted_because_there_the_background_is_a_real_room(self):
+        """The change above must not touch the path it was never about: a crop out of the user's own photo carries a real background, which is the whole reason rembg is here."""
+        job, _, _ = run_director([self.NO_ADD], [["hus"]])
+        r = run_pictures(job)
+        matted = job.dir / "assets" / "char_hus_matte.png"
+        self.assertTrue(matted.is_file())
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_hus.png"], matted.read_bytes())
+        self.assertEqual([p for p in r["edit"] if p.startswith("Picture 1 shows one subject")], [])      # and still never generatively redrawn
 
     def worker(self, out_png, answer, code=0):
         """subprocess.run, with ONLY the matte worker faked: filmset's ffmpeg calls go through to the real thing (the grey canvas and the size are what is being tested)."""
@@ -715,12 +848,25 @@ class OneSubjectPerBox(unittest.TestCase):
         self.assertEqual((a[2], b[0]), (500, 500))                                            # the small box sits almost entirely in the overlap: it keeps all of it, the big one steps out
         self.assertGreater((b[2] - b[0]) / 200.0, 0.9)
 
-    def test_a_box_that_swallowed_its_neighbour_is_cut_back_to_them_instead_of_down_the_middle_of_them(self):
-        """The measured failure: one box held BOTH people, so the matte came out with two subjects in it. That box reaches past its neighbour on ONE side only."""
+    def test_a_box_that_swallowed_its_neighbour_is_cut_back_to_them_when_that_costs_it_little(self):
+        """The measured failure: one box held BOTH subjects, so the matte came out with two in it. That box reaches past its neighbour on ONE side only, and here
+        trimming it to their edge costs it 15% of itself - a small subject standing at one end of a big one (a person beside a car)."""
         said = []
-        self.assertEqual(filmset.separate([[100, 0, 850, 1000], [500, 0, 900, 1000]], said.append), [[100, 0, 500, 1000], [500, 0, 900, 1000]])
-        self.assertEqual(filmset.separate([[500, 0, 900, 1000], [100, 0, 850, 1000]]), [[500, 0, 900, 1000], [100, 0, 500, 1000]])      # whichever way round they come
+        self.assertEqual(filmset.separate([[0, 0, 1000, 800], [850, 200, 1000, 900]], said.append), [[0, 0, 850, 800], [850, 200, 1000, 900]])
         self.assertEqual(said, [])                                                            # a cut was possible, so nothing is left for the matting model to find two subjects in
+
+    def test_a_cut_that_would_take_most_of_the_wider_subject_is_refused_and_the_pair_is_cropped_whole(self):
+        """MEASURED 2026-11-28, the owner's own photo: two people leaning together. Cutting his box back to hers took 45% of it - and his HEAD with it, because he leaned
+        toward her - so his asset had no face and all seven shots invented one. A pair no rectangle can part is cropped WHOLE and shared by both of them."""
+        said = []
+        self.assertEqual(filmset.separate([[100, 0, 850, 1000], [500, 0, 900, 1000]], said.append), [[100, 0, 850, 1000], [500, 0, 900, 1000]])
+        self.assertEqual(filmset.separate([[500, 0, 900, 1000], [100, 0, 850, 1000]]), [[500, 0, 900, 1000], [100, 0, 850, 1000]])      # whichever way round they come
+        self.assertTrue(any("cannot be parted by a rectangle" in m for m in said), said)
+        self.assertEqual(filmset.overlap_groups([[100, 0, 850, 1000], [500, 0, 900, 1000]]), [[0, 1]])      # what is left overlapping is ONE group: one crop, one asset
+        self.assertEqual(filmset.union([[100, 0, 850, 1000], [500, 0, 900, 1000]]), [100, 0, 900, 1000])
+
+    def test_boxes_that_were_parted_are_each_their_own_group(self):
+        self.assertEqual(filmset.overlap_groups(filmset.separate([[0, 0, 600, 1000], [400, 0, 1000, 1000]])), [[0], [1]])
 
     def test_one_box_inside_another_is_left_alone_because_splitting_it_would_cut_a_subject_in_half(self):
         said = []
@@ -818,3 +964,82 @@ class Defaults(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ASubjectDrawnTwiceIsCaught(unittest.TestCase):
+    """MEASURED 2026-11-28: "strangers" counts subjects that are NOT a reference, so a second Harry Potter standing beside the first is honestly zero strangers and the frame
+    shipped as clean. A scan of 160 keyframes already on disk found 8 (5%) holding a duplicate, none of them ever reported."""
+
+    def test_a_twinned_frame_is_rejected_and_the_next_candidate_is_kept(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        run_pictures(job, checks=[twin_check(["Husband", "Pal"]), good_check(["Husband", "Pal"])])
+        rows = job.read("verify.json")["1"]
+        self.assertEqual(rows[0]["problems"], ["the same subject appears more than once"])
+        self.assertFalse(rows[0]["ok"])
+        self.assertTrue(rows[-1]["ok"])                                                  # the clean candidate after it is what was kept
+
+    def test_a_duplicate_outweighs_a_framing_nit_so_it_is_never_the_best_candidate(self):
+        self.assertLess(filmset.cost([filmset.TWINNED]), filmset.cost([filmset.TWINNED, filmset.CUT_OFF]))
+        self.assertGreater(filmset.cost([filmset.TWINNED]), filmset.cost([filmset.CUT_OFF, filmset.PLACE_BAD]))      # an identity failure beats any number of nits
+
+    def test_the_question_names_no_kind_of_subject_so_it_holds_for_a_car_or_a_soap_bottle(self):
+        ask = filmset.CHECK_ASK.format(n=1, names="Leo", place="a park", same='"Leo": true or false', ident='"Leo": true or false')
+        self.assertIn("how many separate subjects are in the frame", ask)
+        self.assertIn("the same subject appears MORE THAN ONCE", ask)
+        for word in (" face", " hair", " clothing", " head", " person "):
+            self.assertNotIn(word, ask.lower(), word)
+
+
+class ADrawnAssetIsTightenedToItsSubject(unittest.TestCase):
+    """A photographed asset is a tight crop of the subject (about half of it is subject: measured 51.4% and 52.3% on the owner's own photos). A drawn one was whatever the model framed,
+    and since CHAR_PROMPT now asks for empty background above and below so that nothing is cut off, it is deliberately loose - Maya 31% subject, the jet 3.9%, the glasses 1.8%.
+    The margin is a drawing aid, not something downstream needs, so it is cropped away and both paths hand the compose step the same kind of picture."""
+
+    def test_the_margin_it_was_drawn_with_is_cropped_away(self):
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        r = run_pictures(job)
+        drawn, tight = job.dir / "assets" / "char_pal_draw.png", job.dir / "assets" / "char_pal.png"
+        self.assertTrue(drawn.is_file() and tight.is_file())
+        self.assertLess(filmset.size_of(tight)[0] * filmset.size_of(tight)[1],
+                        filmset.size_of(drawn)[0] * filmset.size_of(drawn)[1])                   # strictly smaller: only background was removed
+        self.assertEqual(dict(r["uploads"])[f"{job.id[:24]}_pal.png"], tight.read_bytes())       # and the TIGHT one is what every shot composes from
+        self.assertIn("cropped to the subject", (job.dir / "log.txt").read_text())
+
+    def test_the_cut_off_test_runs_before_the_tightening_not_after(self):
+        """Afterwards the subject is MEANT to reach the edges, so measuring then would fail every asset. The order is: measure the picture as drawn, judge it, then tighten."""
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        run_pictures(job)
+        rows = [x for x in job.read("verify.json")["assets"] if x["kind"] == "drawn"]
+        self.assertEqual(rows[-1]["problems"], [])                                               # the fixture's subject sits clear of the edges as drawn
+        self.assertEqual(rows[-1]["edges"], {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0})
+
+    def test_an_asset_with_a_problem_is_not_tightened_because_it_is_about_to_be_drawn_again(self):
+        job, _, _ = run_director([DRAWN_CHAR], [["pal"]], photo=False)
+        run_pictures(job, inspect=cut_inspect("bottom", 0.975))
+        self.assertNotIn("cropped to the subject", (job.dir / "log.txt").read_text())
+
+
+class AShotMustShowTheSubjectsItNames(unittest.TestCase):
+    """MEASURED 2026-11-28, job 20261128-181602 clip 6 (the owner spotted it): the director wrote "a close-up shot focusing on the intertwined hands", the keyframe faithfully showed
+    hands and waists with both heads out of frame, it passed every check, and Wan - having no face to hold on to - ended the clip on two completely different people.
+    The old path had a test for this (verify.FACING_ASK) and the asset path dropped it, the same way it dropped the duplicate count."""
+
+    def test_a_frame_that_hides_a_subject_is_rejected_even_though_nothing_else_is_wrong(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        run_pictures(job, checks=[hidden_check(["Husband", "Pal"], "Husband"), good_check(["Husband", "Pal"])])
+        rows = job.read("verify.json")["1"]
+        self.assertEqual(rows[0]["problems"], ["Husband is not shown well enough to be recognised"])
+        self.assertFalse(rows[0]["ok"])
+        self.assertTrue(rows[-1]["ok"])                                                  # the next candidate, which does show them, is kept
+
+    def test_hiding_a_subject_outweighs_any_framing_nit(self):
+        self.assertGreater(filmset.cost([filmset.NOT_SHOWN.format(name="Leo")]), filmset.cost([filmset.CUT_OFF, filmset.PLACE_BAD]))
+
+    def test_the_writer_is_told_not_to_ask_for_a_shot_that_hides_them(self):
+        self.assertIn("must SHOW each character it names well enough to recognise them", filmset.ACTION_RULE)
+        self.assertIn("Never write a shot of only a detail of them", filmset.ACTION_RULE)
+
+    def test_the_new_question_still_names_no_kind_of_subject(self):
+        ask = filmset.CHECK_ASK.format(n=1, names="the X5", place="a street", same='"the X5": true or false', ident='"the X5": true or false')
+        for word in (" face", " hair", " clothing", " head", " person ", " body", " hand"):
+            self.assertNotIn(word, ask.lower(), word)

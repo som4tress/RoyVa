@@ -63,7 +63,12 @@ SHOT_PLACE = ("Every shot_list entry also has \"place\" (one of the place ids) a
               "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a subject smaller than a thumbnail cannot be drawn well. ")
 
 ACTION_RULE = ("The scene's subject is this moment's ACTION only: what the characters are doing, where they stand and which way they face. Never how they look (clothes, coat, paint, markings) and never the place - the picture is composed from "
-               "their own pictures and from a picture of the place, so describing either one again overrides it. ")
+               "their own pictures and from a picture of the place, so describing either one again overrides it. "
+               "Every shot must SHOW each character it names well enough to recognise them: the part of them that tells you which one they are must be in the frame. "
+               "Never write a shot of only a detail of them - their hands, their feet, a thing they hold, their back. A shot that hides them is animated into somebody else. ")
+# That last rule is not style: measured 2026-11-28 (job 20261128-181602 clip 6). The writer asked for "a close-up shot focusing on the intertwined hands", the keyframe faithfully showed hands
+# and waists with both heads out of frame, and Wan - having no face to hold on to - ended the clip on two completely different people. The cure has to start here, because once the shot is
+# written that way the picture is correct and every check downstream is arguing with the script.
 
 
 def _handle(v):
@@ -137,7 +142,11 @@ def assets(an, dec, look, subjects=(), n=None, query=""):
 
 # ---------------------------------------------------------------- the prompts (ported word for word: each one was measured against the alternatives)
 
-CHAR_PROMPT = "{look}. A single {name}, alone, the whole of it in view and nothing cut off, on a plain light grey background, nothing else in the picture. {style}"      # not "full body, standing": a car has no body and a dog does not stand like a person
+CHAR_PROMPT = ("{look}. A single {name}, alone, the whole of it in view and nothing cut off, on a plain light grey background, nothing else in the picture. "      # not "full body, standing": a car has no body and a dog does not stand like a person
+               "The ENTIRE subject is inside the picture from its topmost point to its lowest point, seen from far enough away that empty background is clearly visible above it "
+               "and below it. Nothing of it touches any edge of the picture. {style}")
+# The second sentence and the taller canvas ([edit] asset_height) are BOTH needed, measured on the box 2026-11-28: "the whole of it in view and nothing cut off" alone gave a portrait
+# cropped at the thigh in 3 of 3 draws (bottom edge 85-100%); the taller canvas alone gave 0 of 2; the two together gave 7 of 7 whole, across a person, a car and a dog.
 PLATE_PROMPT = "{plate} Completely empty of every subject: no people, no animals, no vehicles, nothing that a shot could be about. {style}"      # "no people and no animals" leaves a car or a product free to be drawn into its own plate
 CLEAN_PROMPT = ("Picture 1 shows one subject. Show that very same subject - whatever it is - alone and unchanged in every way, against a plain light grey background, evenly lit, "
                 "nothing else in the picture and nothing held. Never replace it with a different kind of subject.")      # naming a kind here turned a photo of a dog into a woman
@@ -162,9 +171,18 @@ CHECK_ASK = ('The top strip of this image shows {n} reference subject picture(s)
              '{{"same": {{{same}}}, "strangers": how many subjects appear in the frame that are NOT one of the references - people, animals, or anything of the same kind as a reference; '
              'what belongs to the place itself (its buildings, furniture and plants) does not count, '
              '"place_ok": true when the setting of the frame is {place} (false when it is somewhere else), '
-             '"cut_off": true when the top of a subject is cut off by the top edge of the frame}}. '
+             '"cut_off": true when the top of a subject is cut off by the top edge of the frame, '
+             '"identified": {{{ident}}} - for each one, true when the frame shows enough of that subject to tell it apart from another of its own kind, '
+             'false when the frame shows only a small part of it, or only its far side, or otherwise hides what makes it itself, '
+             '"figures": how many separate subjects are in the frame, of whatever kind - people, animals, vehicles, objects, '
+             '"twinned": true when the same subject appears MORE THAN ONCE in the frame, false otherwise}}. '
              'A subject "same" is true only when it is clearly the same thing as its reference - the same kind of creature or object, same colours and markings. '
              'A rabbit drawn as a muscular human is NOT the same.')
+# "twinned" exists because "strangers" cannot see a DUPLICATE: a second Harry Potter beside the first IS one of the references, so "subjects that are NOT a reference" is honestly zero, and a
+# frame with two of him shipped as clean (job 20261128-144809, shot 1). Measured 2026-11-28 over 160 keyframes already on disk: 8 of them (5%) hold a duplicate, and NONE was ever reported.
+# The wording was chosen by measurement, not by reasoning: asking per name ("how many times does Harry Potter appear", which is what the old verify.check_picture asks) answered 1 on that very
+# frame, and per-name attribution was wrong again on a clean one. Counting figures first and then asking whether one is repeated was right on all four frames it was tried on, and it names no
+# kind of thing, so it holds for a person, a car, a dog or a soap bottle alike.
 # The strangers question must mean any subject that is not a reference (a car or a product is a subject too), but NOT the place's own contents: counting the plate's benches and trees
 # would risk failing every candidate of every shot and burning five renders apiece on the shared box. A second car in a car video is still a stranger - it is the same kind as the reference.
 
@@ -239,6 +257,9 @@ def box_01(box):
 
 INSIDE = 0.8      # a box covering this much of another ON THE SPLIT AXIS has swallowed it rather than merely touched it: splitting that pair at the middle would cut the smaller subject in half
 SIDE = 0.1        # how far past the swallowed box the wide one must reach for that side to count as a real overhang (of the swallowed box's own width)
+MAX_CUT = 0.35    # a one-sided cut taking more than this share of the wide box is an AMPUTATION, not a separation, and is refused (measured 2026-11-28: two people leaning together, the
+                  # wide box cut back to its neighbour's edge lost 45% of its width - and the owner's head with it, because he was leaning toward her. Every shot then invented his face.
+                  # A pair that cannot be parted by a rectangle is cropped WHOLE, as one asset both characters share: measured good on job 20261128-121307, both faces intact.
 
 
 def separate(boxes, log=lambda m: None):
@@ -258,6 +279,10 @@ def separate(boxes, log=lambda m: None):
                 slack = SIDE * (nar[k + 2] - nar[k]); over = (nar[k] - wid[k] > slack, wid[k + 2] - nar[k + 2] > slack)
                 if over[0] == over[1]:                                   # it reaches past on both sides (one subject standing in front of another) or on neither (two boxes of the same subject): nothing can be cut without cutting a subject
                     log(f"  boxes {[round(c) for c in a]} and {[round(c) for c in b]} sit inside one another: left as they are, splitting them would cut a subject in half"); continue
+                span, edge = wid[k + 2] - wid[k], (nar[k] if over[0] else nar[k + 2])
+                lost = (wid[k + 2] - edge) if over[0] else (edge - wid[k])
+                if span > 0 and lost > MAX_CUT * span:                    # the cut would take most of the wide subject with it: it is leaning over its neighbour, not merely standing beside them
+                    log(f"  boxes {[round(c) for c in a]} and {[round(c) for c in b]} cannot be parted by a rectangle (the cut would take {lost / span * 100:.0f}% of the wider one): left whole, they are cropped together as ONE asset"); continue
                 if over[0]: wid[k + 2] = nar[k]                           # it reaches past on ONE side only: it is the wide box that took the neighbour in, so it is cut back to that neighbour's edge and the smaller subject stays whole
                 else: wid[k] = nar[k + 2]
                 continue
@@ -266,6 +291,31 @@ def separate(boxes, log=lambda m: None):
             m = min(min(a[k + 2], b[k + 2]), max(max(a[k], b[k]), (ca + cb) / 2))
             lower[k + 2], upper[k] = m, m
     return [a if a is not None else list(b) for a, b in zip(out, boxes)]
+
+
+def overlap_groups(boxes):
+    """The boxes that STILL overlap after separate(), grouped by index: each group is one crop that holds all of them, shared by every character in it.
+    separate() parts two subjects standing side by side; what is left over is a pair no rectangle can part - one leaning over the other - and the only
+    cut that keeps both whole is no cut at all. Measured 2026-11-28: cropping such a pair whole kept both faces, cutting it threw one face away."""
+    n = len(boxes); parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x: parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = boxes[i], boxes[j]
+            if a is None or b is None: continue
+            if min(a[2], b[2]) - max(a[0], b[0]) > 0 and min(a[3], b[3]) - max(a[1], b[1]) > 0: parent[find(i)] = find(j)
+    out = {}
+    for i in range(n): out.setdefault(find(i), []).append(i)
+    return [g for _, g in sorted(out.items(), key=lambda kv: min(kv[1]))]      # in the order the subjects stand, so the first member is the group's canonical character
+
+
+def union(boxes):
+    """The one box that holds all of `boxes`: what a group that cannot be separated is cropped to."""
+    return [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
 def pad_box(ok, others=(), pad=0.06):
@@ -306,9 +356,14 @@ class MatteError(RuntimeError):
 MATTE_GREY = "0xBEBEBE"      # the plain light grey every asset prompt asks the model for, so a matted asset and a drawn one stand on the same background
 MATTE_TIMEOUT = 120          # the GPU lock is held while this runs (it is part of the picture stage): a wedged worker must give up rather than hold the box
 MIN_ALPHA = 0.01             # under 1% of the picture kept is not a subject: the model found nothing, and a near-empty asset would be copied into every shot
+SAT_MAX = 14.0               # a DRAWN asset's background must be the plain GREY its prompt asked for: this is the mean colour spread of the picture's frame, ~0 for any shade of grey.
+DETAIL_MAX = 1.5             # ...and flat or a smooth studio gradient, not scene content: mean difference between neighbouring pixels of that frame.
+                             # Measured 2026-11-28 over 29 drawn assets: 27 were plain (sat <= 9.1, detail <= 0.84) and the two that were not are a rainbow that came back as a SKY (sat 75.2)
+                             # and a wave that came back as OCEAN (detail 2.23). Both thresholds sit in open space. This replaces trying to rate rembg's own output (a "kept/ink" ratio), which
+                             # was measured useless: the same tree scored 0.10 on one seed and 2.52 on another, and every subject the owner spotted by eye passed it comfortably.
 
 
-def matte(cfg, src, dst, log=lambda m: None):
+def matte(cfg, src, dst, log=lambda m: None, info=None):
     """Cut the subject out of `src` for real and stand it on a plain light grey canvas of the same size, its own pixels untouched. This replaces one generative "clean" edit, which REDRAWS the
     subject: a small dark night photo has too little face detail to survive that, and a photographed woman came back as a visibly different one (measured 2026-11-28; the matte took 0.1 s on the CPU
     and the face was unmistakably hers). rembg runs out of process ([matte] python), exactly as Chatterbox does, because onnxruntime has no business in the agent's venv.
@@ -321,13 +376,32 @@ def matte(cfg, src, dst, log=lambda m: None):
                             capture_output=True, text=True, timeout=float(m.get("timeout", MATTE_TIMEOUT)))
     except (OSError, subprocess.SubprocessError) as ex: raise MatteError(str(ex)[:120]) from ex
     if r.returncode != 0 or not cut.is_file(): raise MatteError(((r.stderr or r.stdout).strip().splitlines() or ["the worker wrote nothing"])[-1][:120])
-    try: alpha = float(json.loads(r.stdout.strip().splitlines()[-1])["alpha"])
-    except (ValueError, KeyError, IndexError): alpha = 1.0               # unreadable chatter but a picture on disk: trust the picture, the asset check looks at it anyway
+    try:
+        said = json.loads(r.stdout.strip().splitlines()[-1]); alpha = float(said["alpha"])
+        if info is not None:                                             # how much subject lies on each edge (where the RECTANGLE ran through it), and the two independent measures of how much subject there is
+            info.update({"alpha": alpha, "ink": float(said.get("ink") or 0.0),
+                         "edges": {k: float(v) for k, v in (said.get("edges") or {}).items()},
+                         "ink_edges": {k: float(v) for k, v in (said.get("ink_edges") or {}).items()}})
+    except (ValueError, KeyError, IndexError, TypeError): alpha = 1.0    # unreadable chatter but a picture on disk: trust the picture, the asset check looks at it anyway
     if alpha < MIN_ALPHA: raise MatteError(f"the matte kept only {alpha * 100:.1f}% of the picture: no subject was found in it")
     w, h = size_of(cut)                                                  # the CUT's size, not the source's: a phone photo's EXIF rotation is applied when it is read
     _sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={MATTE_GREY}:s={w}x{h}", "-i", str(cut), "-filter_complex", "[0][1]overlay=0:0,format=rgb24", "-frames:v", "1", str(dst)])
     log(f"  matted {src.name} ({alpha * 100:.0f}% of it kept) in {time.time() - t0:.1f}s")      # flat on grey, no alpha left: every stage downstream (upload, ffmpeg sheets, the edit model) sees an ordinary picture
     return time.time() - t0
+
+
+def inspect(cfg, src):
+    """Measure a picture without touching it: how grey and how flat its frame is (is the background the plain one that was asked for?), and a subject mask taken as "not the background".
+    No rembg - and so none of the damage rembg does to a picture that never had a background to remove. Raises MatteError like matte(), and the caller treats a failure as "cannot tell"."""
+    m = cfg.get("matte") or {}
+    py = os.path.expanduser(str(m.get("python") or ""))
+    if not py or not Path(py).is_file(): raise MatteError(f"no matting python at {py or '[matte] python is not set'}")
+    try: r = subprocess.run([py, "-I", str(Path(__file__).with_name("matte_worker.py")), str(src), "-", "--inspect"],
+                            capture_output=True, text=True, timeout=float(m.get("timeout", MATTE_TIMEOUT)))
+    except (OSError, subprocess.SubprocessError) as ex: raise MatteError(str(ex)[:120]) from ex
+    if r.returncode != 0: raise MatteError(((r.stderr or r.stdout).strip().splitlines() or ["the worker wrote nothing"])[-1][:120])
+    try: return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as ex: raise MatteError(f"the worker said {(r.stdout or '').strip()[:60]!r}") from ex
 
 
 def plate_for(src, dst, framing):
@@ -386,8 +460,14 @@ CUT_OFF = "the top of a subject is cut off by the top edge"
 PLACE_BAD = "the place does not match its plate"
 STRANGERS = "{n} stranger(s) in the frame"
 MISMATCH = "{name} does not match their reference"
+NOT_SHOWN = "{name} is not shown well enough to be recognised"
 ASSET_BG = "the background is not plain"
-IDENTITY = (" does not match their reference", "stranger(s) in the frame")      # the two failures this whole path exists to prevent: the subject is not the subject, or somebody else is in the shot
+TWINNED = "the same subject appears more than once"
+ASSET_CUT = "the crop ran through the subject ({sides})"
+EDGE_MAX = 0.20   # share of one edge of a matted asset that may be the subject itself. Above it the crop RECTANGLE cut the subject, not the background: measured 2026-11-28 on the headless
+                  # asset that made every shot invent a face - right edge 51.5%, every other edge 0.0%, while the subject beside it measured 8.5% / 0.0%. The vision model cannot see this
+                  # (a headless torso is honestly "one subject on a plain background"), so it is measured in pixels instead, and it names no body part: it holds for a dog, a car or a product.
+IDENTITY = (" does not match their reference", "stranger(s) in the frame", "appears more than once", "not shown well enough")      # the failures this whole path exists to prevent: the subject is not the subject, somebody else is in the shot, or one subject was drawn twice
 
 
 def cost(problems):
@@ -401,7 +481,8 @@ def check_frame(cfg, refs, names, place, png, dst):
     """Is this candidate frame usable? Returns the problems found, [] when none. A check that cannot run (ffmpeg, the model, an unreadable answer) never fails a picture: it returns no problems,
     exactly as the measured implementation did - a broken checker must not throw away good frames."""
     ask = CHECK_ASK.format(n=len(refs), names=", ".join(names) or "none", place=place or "the place of the picture above it",
-                           same=", ".join(f'"{n}": true or false' for n in names) or '"none": true')
+                           same=", ".join(f'"{n}": true or false' for n in names) or '"none": true',
+                           ident=", ".join(f'"{n}": true or false' for n in names) or '"none": true')
     try:
         sheet = check_sheet(refs, png, dst)
         o = json.loads(llm.ask_about_image(cfg["llm"], sheet.read_bytes(), ask, max_tokens=200, json_mode=True))
@@ -410,32 +491,39 @@ def check_frame(cfg, refs, names, place, png, dst):
     bad = []
     if o.get("place_ok") is False: bad.append(PLACE_BAD)
     if o.get("cut_off") is True: bad.append(CUT_OFF)
+    if o.get("twinned") is True: bad.append(TWINNED)                     # one subject drawn twice: "strangers" cannot see it, because a second copy IS one of the references
     st = o.get("strangers")
     if isinstance(st, int) and not isinstance(st, bool) and st > 0: bad.append(STRANGERS.format(n=st))
     same = o.get("same") if isinstance(o.get("same"), dict) else {}
+    seen = o.get("identified") if isinstance(o.get("identified"), dict) else {}
     for nm in names:
         if same.get(nm) is False: bad.append(MISMATCH.format(name=nm))
+        if seen.get(nm) is False: bad.append(NOT_SHOWN.format(name=nm))      # a frame that hides a subject gives the clip stage nothing to preserve, and it invents someone else
     return bad
 
 
-ASSET_ASK = ('This single picture should show one subject - a person, an animal, a vehicle, an object, whatever kind of thing it is - alone on a plain even background, nothing else in it. '
+ASSET_ASK = ('This single picture should show {n} - a person, an animal, a vehicle, an object, whatever kind of thing they are - {alone}on a plain even background, nothing else in it. '
              'Return JSON {{"how_many": how many subjects the picture shows, "plain": true when the background is plain and empty of everything else{m}}}.')
+# "{n} subject(s)", not always one: a pair no rectangle could part is cropped WHOLE and is ONE asset of TWO subjects (separate/overlap_groups). Asking "is it alone?" of that picture
+# called the second person a stranger on every run - a false identity failure, which cost() weighs heaviest and which the one edit would then retry asset_candidates times for nothing.
 ASSET_MATCH = ', "matches": true when that one subject is clearly this and has everything it names: {look}'
 # "how_many", not "subjects": the asset check is asked of one picture only, and it must never be confused with the photo question that returns a LIST of subjects.
 
 
-def check_asset(cfg, png, name, look=""):
+def check_asset(cfg, png, name, look="", expect=1):
     """Is this asset usable as the reference every shot will copy? The problems found, [] when none. `look` is the words the director wrote for a DRAWN asset; a cropped one passes none,
-    because a crop is exact by definition and only its one clean edit is asked for "one subject, plain background". Like check_frame, a check that cannot run never fails a picture."""
-    ask = ASSET_ASK.format(m=ASSET_MATCH.format(look=look) if look else "")
+    because a crop is exact by definition and only its one clean edit is asked for "one subject, plain background". `expect` is how many subjects this asset is MEANT to hold - more than
+    one when a pair could not be parted by a rectangle and was cropped whole. Like check_frame, a check that cannot run never fails a picture."""
+    expect = max(1, int(expect))
+    ask = ASSET_ASK.format(n="one subject" if expect == 1 else f"{expect} subjects", alone="alone " if expect == 1 else "", m=ASSET_MATCH.format(look=look) if look else "")
     try: o = json.loads(llm.ask_about_image(cfg["llm"], png, ask, max_tokens=200, json_mode=True))
     except Exception: return []                                          # noqa: BLE001
     if not isinstance(o, dict): return []
     bad = []
     k = o.get("how_many")
     if isinstance(k, int) and not isinstance(k, bool):
-        if k > 1: bad.append(STRANGERS.format(n=k - 1))                  # a second subject in the asset IS the stranger failure, and cost() must weigh it the same way
-        elif k < 1: bad.append(MISMATCH.format(name=name))               # nothing in the picture to be the subject: as serious as the wrong subject
+        if k > expect: bad.append(STRANGERS.format(n=k - expect))        # a subject BEYOND the ones this asset holds IS the stranger failure, and cost() must weigh it the same way
+        elif k < expect: bad.append(MISMATCH.format(name=name))          # fewer than it should hold: something in the picture is missing, as serious as the wrong subject
     if o.get("plain") is False: bad.append(ASSET_BG)                     # a nit by cost(): a busy background is inherited by every shot but is not the wrong subject
     if look and o.get("matches") is False: bad.append(MISMATCH.format(name=name))
     return bad
@@ -463,26 +551,38 @@ def _boxes(cfg, photo, names, log):
 
 def _crops(job, cfg, spec, d):
     """Every photographed character cut out of their photo, one subject per crop. No GPU and no drawing: a redraw of a photographed person invented a different face every time.
-    Returns (the picture each character got, the ids that really were CROPPED) - a crop is matted afterwards, an uncropped whole photo is not (it may hold more than one subject)."""
-    photos = job.reference_paths(); out = {}; cropped = set(); byphoto = {}
+    Returns (the picture each character got, the ids that really were CROPPED, the ids that SHARE another character's crop -> that character) - a crop is matted afterwards, an uncropped
+    whole photo is not (it may hold more than one subject). A character that shares has no picture of its own: it is composed from the one its group was cropped into."""
+    photos = job.reference_paths(); out = {}; cropped = set(); share = {}; byphoto = {}
     for a in spec["characters"]:
         k = a.get("photo")
         if not k or not 1 <= k <= len(photos): continue
         byphoto.setdefault(k, []).append(a)
     for k, who in byphoto.items():
         boxes = _boxes(cfg, photos[k - 1], [a["name"] for a in who], job.log)
+        bl = [b["box"] for b in boxes]
+        groups = overlap_groups(bl)                                      # what separate() could not part: each group is ONE crop, shared by its characters
+        gof = {i: gi for gi, g in enumerate(groups) for i in g}
+        made = {}                                                        # group index -> the character whose crop the others share
         for a in who:
             p = d / f"char_{a['id']}.png"; i = int(a.get("person", 1)) - 1
             try:
                 if 0 <= i < len(boxes):
-                    px = crop(photos[k - 1], p, boxes[i]["box"], log=job.log, others=[b["box"] for n, b in enumerate(boxes) if n != i])      # the other subjects of this photo: the pad stops short of them
-                    cropped.add(a["id"]); job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px), never redrawn")
+                    gi = gof[i]; grp = groups[gi]
+                    if gi in made:                                       # another character of this group was cropped already: they ARE the same picture, and one asset is made of them, never two
+                        share[a["id"]] = made[gi][0]
+                        job.log(f"  asset {a['name']}: shares one crop with {made[gi][1]} (they could not be parted without cutting one of them in half)")
+                        continue
+                    box = union([bl[x] for x in grp]) if len(grp) > 1 else bl[i]
+                    px = crop(photos[k - 1], p, box, log=job.log, others=[bl[x] for x in range(len(bl)) if x not in grp])      # the other subjects of this photo: the pad stops short of them
+                    cropped.add(a["id"]); made[gi] = (a["id"], a["name"])
+                    job.log(f"  asset {a['name']}: cropped out of photo {k} ({px[0]}x{px[1]} px)" + (f", WITH the {len(grp) - 1} subject(s) it cannot be parted from" if len(grp) > 1 else "") + ", never redrawn")
                 else:
                     p = photos[k - 1]; job.log(f"  asset {a['name']}: photo {k} used whole (no box for subject {i + 1} of it)")
             except (subprocess.CalledProcessError, OSError, ValueError) as ex:      # ffmpeg said no: the photo itself is still a perfectly good asset, and the job goes on
                 p = photos[k - 1]; job.log(f"  asset {a['name']}: the crop of photo {k} failed ({str(ex)[:80]}); the whole photo is used")
             out[a["id"]] = p
-    return out, cropped
+    return out, cropped, share
 
 
 def draw(job, cfg, caps, source, plate_size):
@@ -496,9 +596,10 @@ def draw(job, cfg, caps, source, plate_size):
     tries = max(1, int(e.get("asset_candidates", 3)))               # a drawn asset is the reference EVERY shot copies: one weak draw (a character without their robes or glasses) was built on seven times before anything looked at it
     report = {"assets": []}                                              # the asset checks are kept beside the keyframe rows; result.json reads the numbered keys only
     progress.update(pictures_done=0, pictures_total=n)                   # the assets take minutes before the first keyframe: the live status says 0/N instead of "waiting" all that time
-    paths, cropped = _crops(job, cfg, spec, d)                           # 1 the photographed characters: ffmpeg only
+    paths, cropped, share = _crops(job, cfg, spec, d)                    # 1 the photographed characters: ffmpeg only
 
-    drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
+    drawn = {a["id"] for a in spec["characters"] if a["id"] not in paths and a["id"] not in share}      # 2 all the Qwen-Image work in one block: the model is read from disk once (a swap costs about 40 s)
+    # a character that SHARES another's crop has no picture of its own and must never be drawn from words: its face is in the picture its group was cropped into
     for a in [x for x in spec["characters"] if x["id"] in drawn]:
         if a.get("photo"): job.log(f"  asset {a['name']}: photo {a['photo']} could not be read; drawn instead")      # should not happen: the photos are in the job folder
         words = (a.get("look") or a["name"]).strip(" .")
@@ -508,15 +609,45 @@ def draw(job, cfg, caps, source, plate_size):
             try: png, s = comfy.generate_image(base, c, pr, int(e["asset_width"]), int(e["asset_height"]), _seed(job, "char", a["id"], *([k] if k else []))); render += s      # draw 1 keeps the seed it always had; a redraw is the same words with a new one
             except (comfy.ComfyError, OSError) as ex:
                 job.log(f"  asset {a['name']}: could not be drawn ({str(ex)[:80]})" + ("" if best else "; the shots they are in are composed without them")); break
-            bad = check_asset(cfg, png, a["name"], words)                # checked against the words the DIRECTOR wrote for it, before a single shot is composed on it
-            report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": k + 1, "ok": not bad, "problems": bad})
-            job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s" + (f" (draw {k + 1})" if k else "") + (": clean" if not bad else ": " + "; ".join(bad)[:150] + (", drawn again" if k + 1 < tries else "")))
-            if best is None or cost(bad) < cost(best[1]): best = (png, bad, k + 1)
+            # A DRAWN asset is matted exactly as a photographed one is, so that BOTH paths hand downstream the same kind of thing: one subject, whole, on flat grey, hard edged.
+            # Until this existed a drawn subject arrived as a soft-background portrait CROPPED AT THE THIGH (measured 2026-11-28: bottom edge 97.5% and 65.6% on two runs, against 0.0%
+            # for a matted photo), although CHAR_PROMPT asks for "the whole of it in view and nothing cut off" - nothing checked it. Composing from a half figure is not placing a subject,
+            # it is inventing a body, and that is where the second Harry Potter came from.
+            # A drawn subject is NOT matted. Its background is the plain grey its own prompt asked for, so there is nothing to remove and rembg can only subtract - measured over 29 drawn
+            # assets on 2026-11-28, it deleted thin structure, welded a hard halo onto soft structure, and bit chunks out of subjects whose colour matched the background. What IS needed
+            # of it - was the subject cut off by its own frame, and is the background really plain - is measured instead, deterministically and without a model (filmset.inspect).
+            raw = d / f"char_{a['id']}_draw.png"; raw.write_bytes(png); use = png
+            edges = {}; cut = []
+            try: m = inspect(cfg, raw)
+            except Exception as ex:                                      # noqa: BLE001  cannot tell: the drawn picture is used exactly as before any of this existed
+                job.log(f"  asset {a['name']}: the drawn picture could not be measured ({str(ex)[:80]}); it is used as it was drawn")
+            else:
+                edges = m.get("ink_edges") or {}                         # measured on the picture AS DRAWN, before it is tightened below: afterwards the subject is meant to reach the edges
+                side = sorted((x for x, v in edges.items() if v > EDGE_MAX), key=lambda x: -edges[x])
+                if side: cut = [ASSET_CUT.format(sides=", ".join(f"{x} {edges[x] * 100:.0f}%" for x in side))]
+                if float(m.get("sat") or 0) > SAT_MAX or float(m.get("detail") or 0) > DETAIL_MAX:      # it drew a scene instead of the plain grey it was asked for: a rainbow came back as a SKY
+                    cut.append(ASSET_BG)                                 # the same problem the vision model's "plain" answer raises, but measured - and a redraw is the cure, never matting it away
+                if not cut and m.get("ink_box"):
+                    # TIGHTEN to the subject, with the same 6% pad a photographed crop gets. The margin was only ever a drawing aid - it is what stops the model cutting the subject off -
+                    # and keeping it would hand the compose step two references at quite different scales: a photo asset is about half subject (measured: 51.4% and 52.3%), a drawn one a
+                    # third to a tenth of that (Maya 31%, the jet 3.9%, the glasses 1.8%). Cropping removes only background, so at worst this is neutral.
+                    try:
+                        tight = d / f"char_{a['id']}.png"
+                        px = crop(raw, tight, m["ink_box"], log=lambda _m: None)
+                        use = tight.read_bytes()
+                        job.log(f"  asset {a['name']}: cropped to the subject ({px[0]}x{px[1]} px), the margin it was drawn with is gone")
+                    except (subprocess.CalledProcessError, OSError, ValueError) as ex:
+                        job.log(f"  asset {a['name']}: could not be cropped to the subject ({str(ex)[:60]}); it is used as drawn")
+            bad = check_asset(cfg, use, a["name"], words) + cut          # checked against the words the DIRECTOR wrote for it, before a single shot is composed on it
+            report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": k + 1, "ok": not bad, "problems": bad, **({"edges": edges} if edges else {})})
+            job.log(f"  asset {a['name']}: drawn alone in {s:.1f}s" + (f" (draw {k + 1})" if k else "")
+                    + (": clean" if not bad else ": " + "; ".join(bad)[:150] + (", drawn again" if k + 1 < tries else "")))
+            if best is None or cost(bad) < cost(best[1]): best = (use, bad, k + 1, edges)
             if not bad: break
         if best is None: continue
         p = d / f"char_{a['id']}.png"; p.write_bytes(best[0]); paths[a["id"]] = p
         if best[1]: job.log(f"  asset {a['name']}: kept draw {best[2]} of {tries} with " + "; ".join(best[1])[:150])      # no draw was clean: the best one is still the reference, and the log says what is wrong with it
-        report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": best[2], "ok": not best[1], "problems": best[1], "kept": True})
+        report["assets"].append({"asset": a["name"], "kind": "drawn", "attempt": best[2], "ok": not best[1], "problems": best[1], "kept": True, **({"edges": best[3]} if best[3] else {})})
     for pl in spec["places"]:
         pr = with_policy(PLATE_PROMPT.format(plate=pl["plate"], style=look), clause)
         try:                                                             # a plate that fails leaves its shots with no Picture 1: they are composed with the place in WORDS instead (compose_prompt), never abandoned
@@ -527,18 +658,22 @@ def draw(job, cfg, caps, source, plate_size):
 
     for a in spec["characters"]:                                         # 3 the matte of each crop, then all the Qwen-Image-Edit work: what the request adds, then the keyframes
         if a["id"] not in paths or a["id"] in drawn: continue
-        add = (a.get("add") or "").strip(" ."); matted = False
+        add = (a.get("add") or "").strip(" ."); matted = False; cutbad = []; edges = {}
+        holds = 1 + sum(1 for v in share.values() if v == a["id"])       # a shared crop holds its whole group: asking "is it alone?" of it would call everyone else in it a stranger
         if a["id"] in cropped:                                           # a CROPPED subject is MATTED, never generatively cleaned: the clean edit redraws it, and a small dark photo came back as a different person
-            mp = d / f"char_{a['id']}_matte.png"
-            try: s = matte(cfg, paths[a["id"]], mp, job.log)
+            mp = d / f"char_{a['id']}_matte.png"; info = {}
+            try: s = matte(cfg, paths[a["id"]], mp, job.log, info)
             except Exception as ex:                                      # noqa: BLE001  whatever went wrong (the venv, the model, ffmpeg, an odd answer), the generative clean still works and the job goes on - exactly as the checks here swallow their own failures
                 job.log(f"  asset {a['name']}: matting failed ({str(ex)[:100]}); the background is cleaned by the model instead")
             else:
-                paths[a["id"]] = mp; matted = True
+                paths[a["id"]] = mp; matted = True; edges = info.get("edges") or {}
+                side = sorted((k for k, v in edges.items() if v > EDGE_MAX), key=lambda k: -edges[k])      # the subject lies along an edge: the crop RECTANGLE cut it there, and no vision model can see that
+                if side: cutbad = [ASSET_CUT.format(sides=", ".join(f"{k} {edges[k] * 100:.0f}%" for k in side))]
                 job.log(f"  asset {a['name']}: matted in {s:.1f}s, pixels untouched" + (f"; one edit follows for what the request adds ({add})" if add else ""))
+                if cutbad: job.log(f"  asset {a['name']}: PROBLEM - {cutbad[0]}: every shot built on it will invent whatever the crop took off")      # said out loud: this is the failure that shipped silently as 7 of 7 clean on 2026-11-28
                 if not add:                                              # nothing to add, so the matte IS the asset: checked like every other asset, but never made again - rembg is deterministic and the generative clean is what this replaces
-                    bad = check_asset(cfg, mp.read_bytes(), a["name"])
-                    report["assets"].append({"asset": a["name"], "kind": "matte", "attempt": 1, "ok": not bad, "problems": bad, "kept": True})
+                    bad = check_asset(cfg, mp.read_bytes(), a["name"], expect=holds) + cutbad
+                    report["assets"].append({"asset": a["name"], "kind": "matte", "attempt": 1, "ok": not bad, "problems": bad, "kept": True, **({"edges": edges} if edges else {})})
                     if bad: job.log(f"  asset {a['name']}: the matte is kept anyway with " + "; ".join(bad)[:150])      # the alternative is the redraw this replaced; a messy matte means the crop held two subjects
                     continue
         try:
@@ -552,8 +687,8 @@ def draw(job, cfg, caps, source, plate_size):
             try: png, s = comfy.edit_image(base, e, with_policy(clean_prompt(add), clause), [raw], _seed(job, "clean", a["id"], *([k] if k else [])), cw, ch, c["timeout"]); render += s
             except (comfy.ComfyError, OSError) as ex:
                 job.log(f"  asset {a['name']}: the one edit failed ({str(ex)[:80]})" + ("" if best else "; the picture it already has is used")); break
-            bad = check_asset(cfg, png, a["name"])                       # no words: the subject is the user's own, so only "one subject on a plain background" is asked of it
-            report["assets"].append({"asset": a["name"], "kind": "clean", "attempt": k + 1, "ok": not bad, "problems": bad})
+            bad = check_asset(cfg, png, a["name"], expect=holds) + cutbad              # no words: the subject is the user's own, so only "one subject on a plain background" is asked of it - plus what the crop itself cut off, which no edit can put back
+            report["assets"].append({"asset": a["name"], "kind": "clean", "attempt": k + 1, "ok": not bad, "problems": bad, **({"edges": edges} if edges else {})})
             job.log(f"  asset {a['name']}: {did} in {s:.1f}s" + (f" (edit {k + 1})" if k else "") + (f" ({add})" if add else "")
                     + ("" if not bad else ": " + "; ".join(bad)[:150] + (", edited again" if k + 1 < tries else "")))
             if best is None or cost(bad) < cost(best[1]): best = (png, bad, k + 1)
@@ -569,17 +704,23 @@ def draw(job, cfg, caps, source, plate_size):
     kept = {"clean": 0, "simplified": 0, "problems": 0}
     for i, x in source.items():
         f = x.get("film") or {}; pid = f.get("place") or (spec["places"][0]["id"] if spec["places"] else "")
-        ids = [w for w in (f.get("who") or []) if w in paths][:MAX_IN_SHOT]; fr = f.get("framing", "medium")
+        ids = [w for w in (f.get("who") or []) if w in paths or w in share][:MAX_IN_SHOT]; fr = f.get("framing", "medium")
         key = f"plate:{pid}:{fr}"
         if key not in up and f"place:{pid}" in paths:                    # one cropped plate per (place, framing), made and uploaded once
             pp = plate_for(paths[f"place:{pid}"], d / f"plate_{pid}_{fr}.png", fr)
             up[key] = comfy.upload(base, pp.read_bytes(), f"{job.id[:24]}_plate_{pid}_{fr}.png")
         place_name = (places.get(pid) or {}).get("name", "")
         slots, labels = ([up[key]], ["the place"]) if key in up else ([], [])      # built from ONE list: labels that always started with "the place" named a character the place whenever a plate was missing, and shifted every subject a slot
-        for w in ids: slots.append(up[w]); labels.append(subject_label(names[w], looks.get(w)))
+        used = []                                                        # the ASSETS this shot composes from: characters that share one crop are one picture and must take one slot, not the same picture twice
+        for w in ids:
+            cw = share.get(w, w)
+            if cw in used or cw not in up: continue
+            used.append(cw); slots.append(up[cw])
+            mates = [names[x] for x in ids if share.get(x, x) == cw]
+            labels.append(" and ".join(mates) if len(mates) > 1 else subject_label(names[cw], looks.get(cw)))      # a shared slot is NAMED for everyone in it and described for no one: what they are is in the picture
         if not slots: raise comfy.ComfyError(f"keyframe {i} has neither a plate nor a subject to compose from")      # nothing to connect: an edit graph with no pictures is not a composition
         prompt = with_policy(compose_prompt(labels, [names[w] for w in ids], f.get("action", ""), fr, look, plate_words="" if key in up else place_name), clause)
-        refs = [paths[w] for w in ids]
+        refs = [paths[c] for c in used]
         rows = []; best = None; t0 = time.time()
         for a_i in range(max(1, int(e.get("candidates", 5)))):
             try: png, s = comfy.edit_image(base, e, prompt, slots, _seed(job, "key", i, a_i), kw, kh, c["timeout"])
@@ -594,17 +735,18 @@ def draw(job, cfg, caps, source, plate_size):
         png, bad, att = best
         nc = len(rows); simple = None; tried = False                     # nc is the candidates REALLY rendered: the row repeated for the kept one made the log say "from 6 candidate(s)" of 5 (the shot that went out wrong on 2026-11-28)
         if cost(bad)[0]:                                                 # EVERY candidate has an identity problem (not its reference, or a stranger). Most of those are several subjects confused with
-            sids = ids[:1]                                               # each other, so the last attempt keeps only the subject the director put first and asks for a plain action instead of this moment's
-            sslots = ([up[key]] if key in up else []) + [up[w] for w in sids]
+            scan = used[:1]                                              # each other, so the last attempt keeps only the FIRST ASSET (whatever it holds: a shared crop is one picture of several subjects and cannot be split) and asks for a plain action instead of this moment's
+            snames = [names[x] for x in ids if scan and share.get(x, x) == scan[0]]
+            sslots = ([up[key]] if key in up else []) + [up[c] for c in scan]
             if sslots:                                                   # with neither a plate nor a subject there is nothing to compose from, exactly as above
-                slabels = (["the place"] if key in up else []) + [subject_label(names[w], looks.get(w)) for w in sids]
-                sp = with_policy(compose_prompt(slabels, [names[w] for w in sids], SIMPLE_ACTION, fr, look, plate_words="" if key in up else place_name), clause)
+                slabels = (["the place"] if key in up else []) + ([" and ".join(snames) if len(snames) > 1 else subject_label(names[scan[0]], looks.get(scan[0]))] if scan else [])
+                sp = with_policy(compose_prompt(slabels, snames, SIMPLE_ACTION, fr, look, plate_words="" if key in up else place_name), clause)
                 try:
                     spng, s = comfy.edit_image(base, e, sp, sslots, _seed(job, "key", i, "simple"), kw, kh, c["timeout"]); render += s
-                    sbad = check_frame(cfg, [paths[w] for w in sids], [names[w] for w in sids], place_name, spng, d / f"check{i:02d}_simple.png")
+                    sbad = check_frame(cfg, [paths[c] for c in scan], snames, place_name, spng, d / f"check{i:02d}_simple.png")
                     rows.append({"attempt": len(rows) + 1, "ok": not sbad, "problems": sbad, "simplified": True}); tried = True
                     if not sbad: simple = spng
-                    job.log(f"  keyframe {i}: every candidate had an identity problem; the simplified attempt ({len(sids)} subject(s), a plain action) is " + ("clean" if not sbad else "no better: " + "; ".join(sbad)[:120]))
+                    job.log(f"  keyframe {i}: every candidate had an identity problem; the simplified attempt ({len(snames)} subject(s), a plain action) is " + ("clean" if not sbad else "no better: " + "; ".join(sbad)[:120]))
                 except comfy.ComfyError as ex:
                     rows.append({"attempt": len(rows) + 1, "ok": False, "problems": [str(ex)[:120]], "simplified": True}); tried = True; job.log(f"  keyframe {i}: the simplified attempt failed ({str(ex)[:80]})")
         if simple is not None: png, bad, att = simple, [], rows[-1]["attempt"]
@@ -616,7 +758,7 @@ def draw(job, cfg, caps, source, plate_size):
         report[str(i)] = rows
         kept["simplified" if simple is not None else ("problems" if bad else "clean")] += 1
         job.log(f"  keyframe {i}/{n} in {time.time() - t0:.1f}s from {nc} candidate(s)" + (" + 1 simplified: " if tried else ": ")
-                + ("simplified to " + (", ".join(names[w] for w in ids[:1]) or "the place alone") if simple is not None else "clean" if not bad else "PUBLISHED WITH PROBLEMS: " + "; ".join(bad)[:150]))
+                + ("simplified to " + (", ".join(snames) or "the place alone") if simple is not None else "clean" if not bad else "PUBLISHED WITH PROBLEMS: " + "; ".join(bad)[:150]))
         progress.update(pictures_done=i, pictures_total=n)
     job.log(f"  {sum(kept.values())} keyframe(s): {kept['clean']} clean, {kept['simplified']} simplified, {kept['problems']} published with problems")
     job.write("verify.json", report)
