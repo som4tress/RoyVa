@@ -53,3 +53,20 @@ class RateCapTests(unittest.TestCase):
         short = video.rate_cap_args([5.0] * 4, 0.4, 48 * 1024 * 1024, True)
         self.assertGreater(int(short[1]), 5 * v)                                              # a short video is effectively uncapped (crf 18 decides)
         self.assertGreater(int(video.rate_cap_args([5.0] * 25, 0.4, 48 * 1024 * 1024, False)[1]), v)   # no audio track: more room
+
+
+class FlowStartsTests(unittest.TestCase):
+    def test_lines_follow_each_other_instead_of_sitting_at_their_own_shot(self):
+        durs = [4.66] * 7; a = [3.92, 0.8, 3.08, 5.44, 3.52, 3.28, 4.16]
+        old = video.line_starts(durs, a, 0.3, 0.5); new = video.flow_starts(durs, a, 0.3)
+        silent = lambda st: sum(max(0.0, st[k + 1] - (st[k] + a[k])) for k in range(len(a) - 1))
+        self.assertLess(silent(new), silent(old) * 0.6)                                     # fewer seconds of silence between lines
+        self.assertTrue(all(new[k + 1] >= new[k] + a[k] + video.FLOW_GAP - 1e-6 for k in range(len(a) - 1)))    # never over the previous line
+
+    def test_a_line_never_starts_long_before_its_own_shot_and_the_first_starts_in_its_shot(self):
+        st = video.flow_starts([5.0] * 4, [1.0] * 4, 0.3)
+        self.assertEqual(st[0], 0.3)
+        for k in range(4): self.assertGreaterEqual(st[k], 5.0 * k - video.FLOW_AHEAD - 1e-6)
+
+    def test_a_shot_without_a_line_gets_none(self):
+        self.assertIsNone(video.flow_starts([5.0, 5.0], [2.0, 0.0], 0.3)[1])

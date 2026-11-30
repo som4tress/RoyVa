@@ -57,6 +57,11 @@ class ModeTests(unittest.TestCase):
         chk = director._shot_check(50, None, False, False); ok = {"scene": {"subject": "s", "setting": "t", "colors": "c"}, "caption": "c"}
         self.assertIsNone(chk(ok)); self.assertIn("motion needed", director._shot_check(50, None, True, False)(ok))
 
+    def test_a_long_motion_line_is_cut_at_a_sentence_not_failed(self):
+        chk = director._shot_check(50, None, True, False); long = "The monkey swings from branch to branch. " * 20
+        o = {"scene": {"subject": "s", "setting": "t", "colors": "c"}, "caption": "c", "motion": long}
+        self.assertIsNone(chk(o)); self.assertLessEqual(len(o["motion"]), director.MOTION_CHARS); self.assertTrue(o["motion"].endswith("."))
+
     def test_silent_assemble_has_no_audio_track(self):
         if not shutil.which("ffmpeg"): self.skipTest("ffmpeg missing")
         with tempfile.TemporaryDirectory() as d:
@@ -115,3 +120,28 @@ class DurationTests(unittest.TestCase):
             with mock.patch.object(llm, "ask_json", side_effect=ask): pipeline.plan(job, CFG, CAPS)
         self.assertIn("seconds", calls[0])
 
+
+
+class NarrationLedgerTests(unittest.TestCase):
+    OK = {"scene": {"subject": "s", "setting": "t", "colors": "c"}, "caption": "c", "motion": "m"}
+
+    def test_a_line_that_adds_nothing_new_is_sent_back_twice_naming_the_earlier_line_then_stands(self):
+        prev = ["The lion roared for meat, but the rabbit offered a challenge instead."]
+        chk = director._shot_check(100, None, True, True, prev_lines=prev, novelty=0.4)
+        line = {**self.OK, "narration": "The lion roared for meat but the rabbit offered a challenge."}
+        r1 = chk(dict(line)); self.assertIn("adds nothing new", r1); self.assertIn("line 1", r1)
+        self.assertIn("adds nothing new", chk(dict(line)))
+        self.assertIsNone(chk(dict(line)))                                           # asked twice: the answer stands (the writer is never failed over it)
+
+    def test_a_line_with_new_content_passes_and_the_check_is_off_without_the_setting(self):
+        prev = ["The lion roared for meat, but the rabbit offered a challenge instead."]
+        new = {**self.OK, "narration": "He pointed to the dark well, claiming a rival lived in the depths."}
+        self.assertIsNone(director._shot_check(100, None, True, True, prev_lines=prev, novelty=0.4)(new))
+        same = {**self.OK, "narration": "The lion roared for meat."}
+        self.assertIsNone(director._shot_check(100, None, True, True, prev_lines=prev, novelty=0.0)(same))
+
+    def test_the_ledger_lists_what_was_told_and_what_is_left_and_names_no_subject(self):
+        out = [{"narration": "A first thing.", "point": "first point"}, {"narration": "A second thing."}]
+        t = director.ledger_text(out, [{"topic": "a"}, {"topic": "b"}, {"topic": "c"}, {"topic": "d"}], 2, 4)
+        self.assertIn("1. first point", t); self.assertIn("2. A second thing.", t); self.assertIn("3. c", t); self.assertIn("4. d", t); self.assertNotIn("1. a", t)
+        self.assertIn('"point"', t)

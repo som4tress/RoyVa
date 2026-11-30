@@ -134,6 +134,8 @@ portrait_layout = "sheet"               # "sheet": the subjects side by side in 
 sheet_subjects = 2                     # most subjects on one sheet (a picture carries at most max_refs_per_picture sheets)
 
 [director]
+min_narration_share = 0.7                    # a narration line fills at least this share of its character budget (asked once; 0 = off): short lines left the voice-over 40% silent
+narration_novelty = 0.4                     # the feedback loop: at least this share of a narration line's content words must be new against the earlier lines and their stated points (asked twice, then the answer stands; 0 = off)
 narration_subject = true                    # a fact-based narrated piece: the writer says what each line is about and the line must name it (false = the old free narration)
 style_share = 0.25                      # share of the prompt cap the style line may use (the rest goes to the scene and the no-text clause)
 scene_weights = { subject = 0.50, setting = 0.25, colors = 0.25 }     # how the scene's character budget is split between its fields (must name exactly the scene fields)

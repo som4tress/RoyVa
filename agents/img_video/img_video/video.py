@@ -65,12 +65,13 @@ def fit_size(path, max_bytes, audio_bps=160_000):
     The clips are 576x320 pictures scaled up, so a few Mbit/s lose nothing visible. Returns True if it re-encoded."""
     path = Path(path)
     if path.stat().st_size <= max_bytes: return False
-    secs = _dur(path); tmp = path.with_name(path.stem + ".fit.mp4")
-    for share in (0.93, 0.80, 0.65):                                     # the encoder overshoots its target a little: aim lower if the first try is still too big
-        v_bps = max(150_000, int((max_bytes * 8 / secs - audio_bps) * share))
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", str(v_bps), "-maxrate", str(int(v_bps * 1.3)), "-bufsize", str(v_bps * 2),
-                        "-c:a", "copy", "-movflags", "+faststart", str(tmp)], check=True)
+    secs = _dur(path); tmp = path.with_name(path.stem + ".fit.mp4"); log = str(path.with_name(path.stem + ".pass"))
+    for share in (0.95, 0.85, 0.72):                                     # two passes at a slow preset (the old single pass at the default preset spent its bits unevenly: measured +0.3 dB for the same size); the encoder overshoots a little, so aim lower if the first try is still too big
+        v_bps = max(150_000, int((max_bytes * 8 / secs - audio_bps) * share)); base = ["ffmpeg", "-v", "error", "-y", "-i", str(path), "-c:v", "libx264", "-preset", "slow", "-threads", "4", "-pix_fmt", "yuv420p", "-b:v", str(v_bps), "-passlogfile", log]
+        subprocess.run(base + ["-pass", "1", "-an", "-f", "null", "/dev/null"], check=True)
+        subprocess.run(base + ["-pass", "2", "-c:a", "copy", "-movflags", "+faststart", str(tmp)], check=True)
         if tmp.stat().st_size <= max_bytes: break
+    for x in path.parent.glob(path.stem + ".pass*"): x.unlink()
     tmp.replace(path); return True
 
 
@@ -202,6 +203,23 @@ def line_starts(clip_durs, audio_durs, lead, tail):
     return starts
 
 
+FLOW_GAP, FLOW_AHEAD = 0.25, 3.0       # seconds: the pause between two lines, and how far a line may start before its own shot
+
+
+def flow_starts(clip_durs, audio_durs, lead, tempo=1.0, gap=FLOW_GAP, ahead=FLOW_AHEAD):
+    """When each line starts so that the voice FLOWS: a line follows the previous one after a short breath (`gap`), not at its own shot's start, so that short lines no longer leave seconds of silence
+    (the news videos of 2026-11-29 were 40% silent and the one-minute tale 45%: every line sat at its own shot). It never starts more than `ahead` seconds before its own shot, so the voice stays with the picture;
+    the first line starts `lead` into its shot. A line with no audio (0 s) gets None."""
+    starts, shot_t, prev_end = [], 0.0, None
+    for c, a in zip(clip_durs, audio_durs):
+        if a > 0:
+            s = shot_t + lead if prev_end is None else max(prev_end + gap, shot_t - ahead)
+            starts.append(round(s, 3)); prev_end = s + a / tempo
+        else: starts.append(None)
+        shot_t += c
+    return starts
+
+
 def audio_graph(starts, ducked=False, tempos=None):
     ms = [f"[{k}:a]atempo={(tempos[k - 1] if tempos else 1.0):.3f},adelay={int(round(s * 1000))}|{int(round(s * 1000))},loudnorm=I=-16:TP=-1.5:LRA=11[a{k}]" for k, s in enumerate(starts, 1)]
     return ";".join(ms) + ";" + "".join(f"[a{k}]" for k in range(1, len(starts) + 1)) + f"amix=inputs={len(starts)}:duration=longest:normalize=0[a]"
@@ -253,9 +271,13 @@ def _assemble_takes(job, cfg, caps, sb, d):
     out = d / "video.mp4"; cut = []
     ids = [s["i"] for s in sb["shots"] if narrated and s.get("narration") and (d / f"say{s['i']}.wav").is_file()]
     if ids:
-        adur = [(_dur(d / f"say{i}.wav") if i in ids else 0.0) for i in range(1, len(durs) + 1)]; starts = line_starts(durs, adur, pad["lead_seconds"], pad["tail_seconds"])
-        use = [i - 1 for i in ids]; tempos = [min(v["max_tempo"], max(1.0, adur[k] / max(0.5, durs[k] - pad["lead_seconds"]))) for k in use]
-        cut = [k + 1 for k, t in zip(use, tempos) if starts[k] + adur[k] / t > sum(durs[:k + 1]) + pad["tail_seconds"] + 0.01]       # a line that runs into the next shot (it is never cut off; the next line waits)
+        adur = [(_dur(d / f"say{i}.wav") if i in ids else 0.0) for i in range(1, len(durs) + 1)]; use = [i - 1 for i in ids]; vlen = _dur(silent)
+        tempo = 1.0; starts = flow_starts(durs, adur, pad["lead_seconds"], tempo)
+        end = max(starts[k] + adur[k] / tempo for k in use)
+        if end > vlen - 0.3:                                               # the voice would run past the picture: speak a little faster (never above max_tempo), so the last line is finished, not cut off
+            tempo = min(v["max_tempo"], end / max(1.0, vlen - 0.3)); starts = flow_starts(durs, adur, pad["lead_seconds"], tempo)
+        tempos = [tempo for _ in use]
+        cut = [k + 1 for k in use if starts[k] + adur[k] / tempo > vlen - 0.1]                  # a line that still ends after the picture (reported; the next shot's lines were already moved up)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), *[x for k in use for x in ("-i", str(d / f"say{k + 1}.wav"))], "-filter_complex", audio_graph([starts[k] for k in use], tempos=tempos), "-map", "0:v", "-map", "[a]",
                         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", f"{_dur(silent):.3f}", "-movflags", "+faststart", str(out)], check=True)
     else: shutil.copyfile(silent, out)

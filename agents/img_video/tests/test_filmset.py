@@ -72,7 +72,7 @@ def png_bytes(color="red", w=160, h=120):
 COLORS = ("red", "green", "blue", "yellow", "white", "orange", "navy", "olive")
 
 
-def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framings=None, action=ACTION):
+def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framings=None, action=ACTION, set_text=""):
     """The shared fake director, plus what the asset path asks for: the places and each shot's place and framing."""
     base = make_fake(characters, shot_chars, appearance=LOOKS)
     n = len(shot_chars); pls = shot_places or [places[0]["id"] if places else ""] * n; frs = framings or ["medium"] * n
@@ -80,7 +80,7 @@ def fake_writer(characters, shot_chars, places=PLACES, shot_places=None, framing
     def fake(c, system, user, temperature=0.6, max_tokens=4000, check=None, attempts=3):
         if "before anything is drawn. First" in system:
             o = {"kind": "story", "intent": "i", "audience": "a", "characters": copy.deepcopy(characters), "rules": ["r"], "open_details": ["d"], "title": "T", "narration_voice": "a neutral narrator",
-                 "places": copy.deepcopy(places),
+                 "places": copy.deepcopy(places), "set": set_text,
                  "shot_list": [{"topic": f"t{i + 1}", "purpose": "p", "characters": shot_chars[i], "place": pls[i], "framing": frs[i]} for i in range(n)]}
         elif "ONE shot" in system:
             o = {"rules_applied": "r", "scene": {**SCENE, "subject": action}, "caption": "cap", "motion": "slow pan", "narration": f"line {user.count('Now shot')}"}

@@ -26,6 +26,7 @@ Videos only, switched by [director] assets; off (or no [edit] model configured) 
 Batched on purpose: all the Qwen-Image work (characters, plates) runs first, then all the Qwen-Image-Edit work (the one edit per crop, then the keyframes),
 because swapping the model on the 3090 costs about 40 s.
 """
+import collections
 import json
 import os
 import re
@@ -67,7 +68,8 @@ PLACES_CLAUSE = (", \"places\" (every place these shots happen in, as few as the
                  "each place is drawn once, empty, and every shot there is composed onto that one picture)")
 
 SHOT_PLACE = ("Every shot_list entry also has \"place\" (one of the place ids) and \"framing\" (\"wide\", \"medium\" or \"close\"). Keep the SAME place for several shots in a row and change place only when the piece "
-              "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a subject smaller than a thumbnail cannot be drawn well. ")
+              "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a subject smaller than a thumbnail cannot be drawn well. "
+              "EXCEPT when the whole piece takes place in one fixed place seen from a camera that does not travel (a studio, a desk, a room): then EVERY shot has the SAME framing, because a camera that does not move does not change its distance between shots. ")
 
 SHOT_LIMIT = ("A shot holds at most {n} characters in all: list no more than {n} in \"characters\", and when the story has more characters give each shot to the ones it is about and keep the others out of it. ")
 SCENE_LIMIT = ("This shot holds at most {n} characters, so the scene shows only the characters listed here and never names, mentions or hints at any other character. ")
@@ -136,6 +138,22 @@ def cut_sentence(text, n):
     commas = [m.start() for m in re.finditer(r"[,;](?=\s)", t[:n])]
     c = t[:commas[-1]] if commas and commas[-1] >= n // 2 else cut(t, n)
     return c.rstrip(" ,;:-") + "."
+
+
+def lock_framing(an, n, log=None):
+    """A fixed set keeps ONE framing. The planner's own `set` field says the piece happens in one unchanging place seen from a camera that does not travel; the planner nevertheless varied the framing
+    (wide, medium, close...), and every shot is composed on its own, so at each of the dissolves between shots the anchor jumped in size and position and the desk changed shape (job 20261129-171355: SSIM
+    0.21-0.51 between the last frame of one clip and the first of the next, the owner: "camera movement looked like a sudden jerk"). When `set` is non-empty AND every one of the first `n` shots is in one place,
+    all of them take the framing most of them already had (the first one seen on a tie). A piece that moves between places, or has no `set`, is left alone. Returns the framing it locked, or None."""
+    if not str(an.get("set") or "").strip(): return None
+    shots = (an.get("shot_list") or [])[:n]
+    if len({sh.get("place") for sh in shots}) != 1: return None
+    frs = [sh.get("framing") for sh in shots if sh.get("framing") in FRAMINGS]
+    if len(set(frs)) < 2: return None
+    one = collections.Counter(frs).most_common(1)[0][0]
+    for sh in shots: sh["framing"] = one
+    if log: log(f"  fixed set: every shot uses one framing ({one}), the camera does not travel")
+    return one
 
 
 def shot_spec(sh, ids, action, limit=MAX_IN_SHOT):

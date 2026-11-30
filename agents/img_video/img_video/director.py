@@ -35,6 +35,7 @@ def _as_list(o, *keys):
 
 
 CHAR_CAP_AT_500 = 110      # what one character's appearance line could hold when the whole prompt was capped at 500 characters
+MOTION_CHARS = 500
 CHAR_CAP_MAX = 480         # ... and what it may hold now: 110 starved a character like "round glasses, lightning scar, Gryffindor robes"
                            # and, worse, the writer could not meet it, so the job died (owner's Leo + Harry run, 2026-11-27)
 STYLE_MIN = 30       # characters the style's look keeps when the people's text and the scene need the room (the rest of the style is dropped first)
@@ -487,8 +488,8 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, place=None):
-    asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, place=None, novelty=0.0, points=None):
+    asked = set(); tries = {}                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
         if not isinstance(sc, dict) or not all(_s(sc, k) for k in SCENE):
@@ -499,7 +500,8 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
             if msg: asked.add("place"); return msg
         if scene_cap and len(image_prompt(sc)) > scene_cap: return f"the scene is too long: the compiled picture description is {len(image_prompt(sc))} characters, the limit is {scene_cap}; rewrite every field as one short phrase"
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
-        if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
+        if motion and not _s(o, "motion"): return "motion needed"
+        if motion and len(o["motion"]) > MOTION_CHARS: o["motion"] = filmset.cut_sentence(o["motion"], MOTION_CHARS)        # a long motion line is cut at a sentence end; it used to fail the whole video (job 20261130-064829: "motion needed, at most 300 characters" after the writer's retries)
         if narration and not _s(o, "narration"): return "every shot needs a narration line"
         if narration and len(o["narration"]) > int(budget * SLACK): o["narration"] = compose.cut_items(o["narration"], budget)      # a long line is cut at a clause; asking again for a shorter one used to fail the whole video
         if narration and speakers and o.get("speaker") not in speakers: return f"speaker needed: one of {', '.join(speakers)}"
@@ -509,11 +511,16 @@ def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=No
             ab = compose.words(o["about"]) if isinstance(o.get("about"), str) else set()
             if not ab and "about" not in asked: asked.add("about"); return "about needed: the name of what the narration is about (the country, organization, product, event or thing)"
             if ab and not (ab & compose.words(o["narration"])) and "subject" not in asked: asked.add("subject"); return f"the narration must name its subject: use the words of \"{o['about']}\" in the line itself"
-        if narration and prev_lines and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
+        if narration and prev_lines and not novelty and "repeat" not in asked and isinstance(o.get("narration"), str):       # no two lines say the same thing (asked once)
             mine = set(re.findall(r"[a-z0-9]+", o["narration"].lower()))
             for j, old in enumerate(prev_lines, 1):
                 theirs = set(re.findall(r"[a-z0-9]+", str(old).lower()))
                 if mine and theirs and len(mine & theirs) / len(mine | theirs) >= .75: asked.add("repeat"); return f"this line repeats line {j} (\"{str(old)[:60]}\"): say something new that moves the piece on"
+        if narration and novelty and prev_lines and isinstance(o.get("narration"), str) and tries.get("novel", 0) < 2:          # the feedback loop: a line must add something the earlier lines (and their stated points) did not (asked twice, then the answer stands)
+            mine = compose.words(o["narration"]); before = [str(x) for x in prev_lines] + [str(x) for x in (points or [])]; seen = set().union(*[compose.words(x) for x in before]) if before else set()
+            if len(mine) >= 3 and len(mine - seen) / len(mine) < novelty:
+                tries["novel"] = tries.get("novel", 0) + 1; j = max(range(len(prev_lines)), key=lambda i: len(mine & compose.words(str(prev_lines[i])))) + 1
+                return f"this line adds nothing new: what it says is already covered by line {j} (\"{str(prev_lines[j - 1])[:70]}\") and the points listed. Make a point that no earlier line makes"
         pre = re.match(r"^\s*([A-Za-z][\w ]{0,24}):\s", o.get("narration") or "") if narration and speakers else None
         if pre and "label" not in asked and any(compose.words(pre.group(1)) and compose.words(pre.group(1)) <= compose.words(sp.replace("_", " ")) for sp in speakers):
             asked.add("label"); return f"the narration is only the words to be spoken: no speaker label like \"{pre.group(1)}:\" (the speaker is a separate field)"
@@ -652,6 +659,14 @@ VIEWS = ("front", "side", "rear", "other")
 COLORS_NOT_CLOTHES = ("\"colors\": the colors of the key objects and the light}", "\"colors\": the colors of the place, the key objects and the light, never the characters' clothes (their outfit is fixed by the cast line)}")      # [director] take_quality: a colors field that named clothes overrode the cast outfit (Paris benchmark picture 5)
 
 
+def ledger_text(out, shot_list, k, n):
+    """What the viewer has been told so far, one point per earlier shot, and what is still to come: so a line neither repeats an earlier one nor uses up a later shot's topic. Nothing here knows what the piece is about."""
+    pts = [f"  {j}. {x.get('point') or x.get('narration')}" for j, x in enumerate(out, 1) if x.get("narration")]
+    later = [f"{j}. {x['topic']}" for j, x in enumerate(shot_list[k:n], k + 1)]
+    return ((f"Already told to the viewer (do NOT say any of it again):\n" + "\n".join(pts) + "\n") if pts else "") + ((f"Left for later shots (do not use them up now): {'; '.join(later)}.\n") if later else "") + \
+        "Add to the JSON a \"point\" field: the ONE new thing this narration line tells the viewer, in under 12 words.\n"
+
+
 def shot_format(video=True, narrated=True, speakers=None, emotions=None, views=False, about=False, natural=False):
     """The fields a shot needs: always scene and caption; a motion line only for a video; a narration line only for a narrated video; and, only when several narrators were asked for, who speaks the line and how."""
     who = ((f", \"speaker\" (who says this line, one of: {', '.join(speakers)}; they trade lines like a conversation, reacting to each other, and the same one never speaks three lines in a row)" if speakers else "")
@@ -696,6 +711,9 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
     quality = bool(req.get("video")) and video.take_quality(cfg)          # the take improvements: natural pace, faces first, no slow-down budget
     budget = video.narration_budget(caps, [x["gender"] for x in (an.get("narrators") or [])] if req.get("video") and p.get("narrated", True) else [], tempo_only=quality); out = []; bud = prompt_budget(cfg, dec); scene_cap, lim = bud["scene_cap"], bud["limits"]       # the narration budget is sized to the voice that will say the lines
     is_video = bool(req.get("video")); narrated = is_video and p.get("narrated", True)
+    novelty = float((cfg.get("director") or {}).get("narration_novelty", 0)) if narrated else 0.0              # config: share of a line's content words that must be new against the earlier lines (0 = off)
+    min_line = float((cfg.get("director") or {}).get("min_narration_share", 0)) if narrated else 0.0           # config: a line fills at least this share of its budget (0 = off)
+    FLOW = (f" The narration is one continuous script read aloud: each line is one or two COMPLETE sentences of between {int(budget * min_line)} and {budget} characters that run on from the earlier lines, spoken words only, never a description of the picture or the shot." if min_line else "")
     narrators = an.get("narrators") or [] if narrated else []; speakers = [x["id"] for x in narrators] if len(narrators) >= 2 else []; emotions = list((cfg.get("emotions") or {}))
     fs = filmset.on(cfg, req) and bool(an.get("places"))                 # [director] assets: the picture is composed from the place's plate and the characters' own pictures, so the scene only says what happens
     cast = dec.get("cast") or []; views_on = any(c.get("portrait") for c in cast)                # the camera view of each shot is asked for only when portraits are in use
@@ -739,7 +757,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, place_msg if pl else None))
+                + (ledger_text(out, an["shot_list"], k, n) if novelty else "") + FLOW + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, place_msg if pl else None, novelty, [x.get("point") for x in out if x.get("point")]))
             extra = mentioned(cast, ids, o["scene"]["subject"]) if (pass_ == 1 or (omit and pass_ < 3)) else []
             if not extra: break
             fit = extra[:max(0, limit - len(ids))] if limit else extra
@@ -768,7 +786,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             if log and composed["dropped"]: log(f"  shot {k}: left out to fit the {cap_chars} characters: " + "; ".join(composed["dropped"]))
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
         if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
-        out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
+        out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration", "point") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
                     **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"film": filmset.shot_spec(sh, ids, o["scene"]["subject"], filmset.max_in_shot(cfg))} if fs else {}),
                     **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {})}} if order and not fs and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
@@ -834,6 +852,7 @@ def _direct(job, cfg, caps, feed):
     an = analyze(job, cfg, caps, p, req, res, n, sat)
     if req.get("video") and video.take_quality(cfg): one_photo(an["characters"], job.log)
     focus_check(job, cfg, p, req, an, n)
+    if filmset.on(cfg, req) and an.get("places"): filmset.lock_framing(an, n, job.log)      # after the focused check: that is the other place `set` can come from
     want = None
     if req.get("video"):                                                                       # background music: the request's own words (--music) win over the writer's reading; videos only
         rm = req.get("music"); want = {"mood": " ".join(str(rm.get("mood")).split()), **({"lyrics": an["music"]["lyrics"]} if (an.get("music") or {}).get("lyrics") else {})} if isinstance(rm, dict) and rm.get("mood") else an.get("music")

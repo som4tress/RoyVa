@@ -41,7 +41,7 @@ class Baseline(unittest.TestCase):
 
     def test_narrated_video_shot_prompt_and_output_shape(self):
         an, shot, dr = run(True, True)
-        self.assertEqual(H(shot), "929fae584b0dbb23")
+        self.assertEqual(H(shot), "a6feecb228c129f3")   # 2026-11-30: the narrated writer prompt now asks for one continuous script of fuller lines ([director] min_narration_share)
         self.assertEqual(sorted(dr["shots"][0]), SHOT_KEYS); self.assertEqual(sorted(dr), DIRECTION_KEYS)
         self.assertNotIn("speaker", shot); self.assertNotIn("emotion", shot)
 
