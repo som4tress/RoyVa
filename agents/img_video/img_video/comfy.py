@@ -1,5 +1,6 @@
 """The agent's own small ComfyUI client (HTTP only, standard library). Text-to-image with FLUX.2 klein, no reference images.
 Rules from the handoff: never call /free (host-RAM OOM at the container cap), one job at a time on the shared box, check model names before any GPU work."""
+import math
 import json
 import random
 import socket
@@ -109,27 +110,36 @@ def edit_preflight(base, c):
     if missing: raise ComfyError("edit model files not available on the ComfyUI server: " + "; ".join(missing))
 
 
+STOCK_EDIT_IMAGES = 3          # image1..image3 of ComfyUI's own TextEncodeQwenImageEditPlus (the schema AND `images = [image1, image2, image3]` in its body): the only node used, so a keyframe has at most 3 pictures
+
+
 def edit_workflow(prompt, images, seed, width, height, c):
     """Qwen-Image-Edit 2511 graph: the connected pictures are the material, the prompt says what to make of them.
     TextEncodeQwenImageEditPlus names them "Picture 1", "Picture 2", "Picture 3" to the text encoder, which is the whole point: the prompt can address each slot ("Picture 1 is the place") instead of
     describing it, and a slot described in words overrode the picture itself (measured). `images` are names already uploaded to the server's input folder, in slot order.
-    The negative side encodes an empty prompt over the SAME pictures, so both sides see the same material; at cfg 1 it is not sampled, but the node pair is what the model's own template uses."""
+    At cfg 1 the negative conditioning is never used (ComfyUI's sampling_function sets uncond to None when cfg is 1.0), but a SECOND encoder over the same pictures would still run: measured 2026-11-29:
+    the Codex handoff saw 27.0 s -> 13.85 s on two WARM runs (positive encoder cached), but on real keyframes (a fresh picture set every render) it is 30.6 s -> 27.9 s, about 2.7 s, with byte-identical
+    pixels (bench/edit_fast_probe.py). So at cfg 1 the one encoder feeds both sockets and the empty-prompt encoder is left out. Above cfg 1 the negative must differ from the positive (positive == negative makes cond - uncond zero: guidance would silently do nothing), so the separate
+    empty-prompt encoder over the same pictures is kept."""
     pos, neg = "4", "4n"
+    one = math.isclose(float(c["cfg"]), 1.0)
+    if len(images) > STOCK_EDIT_IMAGES: raise ComfyError(f"the edit node takes at most {STOCK_EDIT_IMAGES} pictures, {len(images)} were given")
+    enc = "TextEncodeQwenImageEditPlus"
     g = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": c["unet"], "weight_dtype": "default"}},
          "9": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": c["lora"], "strength_model": float(c.get("lora_weight", 1.0))}},
          "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": c["clip"], "type": "qwen_image", "device": "default"}},
          "3": {"class_type": "VAELoader", "inputs": {"vae_name": c["vae"]}},
-         pos: {"class_type": "TextEncodeQwenImageEditPlus", "inputs": {"clip": ["2", 0], "prompt": prompt, "vae": ["3", 0]}},
-         neg: {"class_type": "TextEncodeQwenImageEditPlus", "inputs": {"clip": ["2", 0], "prompt": "", "vae": ["3", 0]}},
+         pos: {"class_type": enc, "inputs": {"clip": ["2", 0], "prompt": prompt, "vae": ["3", 0]}},
          "5": {"class_type": "EmptyLatentImage", "inputs": {"width": int(width), "height": int(height), "batch_size": 1}},
-         "6": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "positive": [pos, 0], "negative": [neg, 0], "latent_image": ["5", 0], "seed": seed, "steps": int(c["steps"]), "cfg": float(c["cfg"]),
+         "6": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "positive": [pos, 0], "negative": [pos if one else neg, 0], "latent_image": ["5", 0], "seed": seed, "steps": int(c["steps"]), "cfg": float(c["cfg"]),
                                                     "sampler_name": c.get("sampler", "euler"), "scheduler": c.get("scheduler", "simple"), "denoise": 1.0}},
          "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["3", 0]}},
          "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "img_video"}}}
+    if not one: g[neg] = {"class_type": enc, "inputs": {"clip": ["2", 0], "prompt": "", "vae": ["3", 0]}}
     for i, name in enumerate(images, 1):
         g[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": name}}
         g[pos]["inputs"][f"image{i}"] = [f"1{i}", 0]
-        g[neg]["inputs"][f"image{i}"] = [f"1{i}", 0]
+        if not one: g[neg]["inputs"][f"image{i}"] = [f"1{i}", 0]
     return g
 
 

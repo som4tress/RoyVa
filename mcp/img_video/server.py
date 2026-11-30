@@ -66,7 +66,7 @@ TOOLS = [
                      "about the captions or the tone. When it returns, reply with ONE short sentence saying it has started and will be posted here when ready."),
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "What the set should show, in the user's words (include the tone or style they asked for and anything about what the captions should say)."},
-         "count": {"type": "integer", "description": f"How many pictures, 1-{MAX_COUNT}. Omit it unless the user gave a number."}, "aspect": VIDEO_ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
+         "count": {"type": "integer", "description": f"How many pictures, 1-{MAX_COUNT}. Omit it unless the user gave a number."}, "aspect": ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
     {"name": "generate_video",
      "description": ("Make a VIDEO from one request: pictures planned and animated, joined in order. The director decides whether it needs a voice-over (an explanation, a lesson, a story, the news) or none (a pure clip). "
                      "It takes several minutes, so it runs in the background and this call RETURNS AT ONCE; the video is posted to the chat when it is ready. Call it ONCE per request and pass the user's request in "
@@ -76,7 +76,7 @@ TOOLS = [
          "research_text": {"type": "string", "description": "OPTIONAL. Only if you ALREADY searched the web for this request: the key facts you found (up to about 6000 characters). The video then skips its own web search. Keep `query` short and put facts here, never in `query`."},
          "count": {"type": "integer", "description": f"How many scenes, 1-{MAX_COUNT}. Omit it unless the user gave a number."},
          "seconds": {"type": "integer", "description": f"OPTIONAL. The length of the video in seconds when the user states one (\"1 minute\" is 60, \"a minute and a half\" is 90, \"30 seconds\" is 30), 1-{MAX_SECONDS}. Omit it when the user gave no length. Always pass it when they did."},
-         "aspect": ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
+         "aspect": VIDEO_ASPECT_PROP, "reference_photos": REFERENCE_PROP}, "required": ["query"], "additionalProperties": False}, "annotations": HINT},
 ]
 
 
@@ -182,7 +182,7 @@ def _start(kind, args):
         try: seconds = int(seconds)
         except (TypeError, ValueError): return [{"ok": False, "error": f"seconds must be a number 1-{MAX_SECONDS}"}]
         if not 1 <= seconds <= MAX_SECONDS: return [{"ok": False, "error": f"seconds must be 1-{MAX_SECONDS}"}]
-    aspect = str(args.get("aspect", "1:1"))
+    aspect = str(args.get("aspect") or ("16:9" if kind == "video" else "1:1"))      # the schema's "default" is only a hint to the chat model: when it leaves the aspect out, THIS decides. A video is wide (a square one squeezed every face, owner 2026-11-27); pictures stay square
     if aspect not in ASPECTS: return [{"ok": False, "error": f"aspect must be one of {', '.join(ASPECTS)}"}]
     photos = []
     for item in list(args.get("reference_photos") or [])[:MAX_PHOTOS]:

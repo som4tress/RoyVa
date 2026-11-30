@@ -35,7 +35,7 @@ def _as_list(o, *keys):
 
 
 CHAR_CAP_AT_500 = 110      # what one character's appearance line could hold when the whole prompt was capped at 500 characters
-CHAR_CAP_MAX = 320         # ... and what it may hold now: 110 starved a character like "round glasses, lightning scar, Gryffindor robes"
+CHAR_CAP_MAX = 480         # ... and what it may hold now: 110 starved a character like "round glasses, lightning scar, Gryffindor robes"
                            # and, worse, the writer could not meet it, so the job died (owner's Leo + Harry run, 2026-11-27)
 STYLE_MIN = 30       # characters the style's look keeps when the people's text and the scene need the room (the rest of the style is dropped first)
 SCENE_MIN = 130      # characters a shot's own scene (action, setting, colors) must keep after the cast lines are added
@@ -402,7 +402,7 @@ def analyze(job, cfg, caps, p, req, res, n, sat):
                 "\"rules\" (the facts and physical or spatial rules every picture must obey, each one short and checkable, taken from the material or from common knowledge; e.g. which way light travels, what is in front of or behind what" + KEEP_IN_VIEW + "), "
                 "\"open_details\" (what a generic request leaves open that a picture needs: colors of key objects, positions, which way figures face, setting, time of day, lighting), "
                 f"\"title\" (short title for the set), \"shot_list\" (exactly {n} different shots that together cover the request in a sensible order, each {{\"topic\": short subject, \"purpose\": the one idea this picture must convey, "
-                "\"characters\": [the ids of the characters visible in this shot, empty when none]}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + (filmset.SHOT_PLACE if fs else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
+                "\"characters\": [the ids of the characters visible in this shot, empty when none]}}. " + (FACES_PLAN if req.get("video") and video.take_quality(cfg) and subjects else "") + (filmset.SHOT_PLACE + filmset.SHOT_LIMIT.format(n=filmset.max_in_shot(cfg)) if fs else "") + "For a story the shot_list is an arc (setup, rising tension, a turn, an ending). When there are characters, EVERY shot shows the lead and the others when the shot needs them; a shot without any of them only when the request itself asks for scenery or an establishing shot; "
                 "for an explainer without characters every list is empty)" + (", \"narration_voice\" (who speaks the voice-over. When the request has someone talking to themselves, thinking aloud, addressing the viewer or telling their own story, write \"<character name>, in the first person\" and the lines are that character speaking; for every other request write \"a neutral narrator\")" + NARRATORS_CLAUSE if p.get("narrated") else "") + (MUSIC_CLAUSE if req.get("video") else "") + (SET_CLAUSE if fixed_set_on(cfg, n) and not fs else "") + (filmset.PLACES_CLAUSE if fs else "") + ".",
                 temperature=0.5, max_tokens=4000, check=check)
             an = _norm_cast(o, n, subjects)
@@ -487,13 +487,16 @@ def decide(cfg, req, p, an, res, log=None):
 SLACK = 1.1      # the video stage already speeds speech up (caps max_tempo), so a few characters over the budget are harmless; failing a whole job over them is not
 
 
-def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None):
+def _shot_check(budget, scene_cap=None, motion=True, narration=True, speakers=None, about=False, prev_speakers=None, prev_lines=None, place=None):
     asked = set()                                                          # the narration's subject and speaker labels are each asked for once per shot; after that the answer stands (the writer is never failed over them)
     def check(o):
         sc = o.get("scene")
         if not isinstance(sc, dict) or not all(_s(sc, k) for k in SCENE):
             miss = [k for k in SCENE if not (isinstance(sc, dict) and _s(sc, k))]
             return "scene needs non-empty " + ", ".join(SCENE) + f"; missing or empty: {', '.join(miss)}"
+        if place and "place" not in asked:                                 # the scene may only happen in the place the planner gave this shot (asked once; after that the answer stands, the writer is never failed over it)
+            msg = place(sc.get("subject"))
+            if msg: asked.add("place"); return msg
         if scene_cap and len(image_prompt(sc)) > scene_cap: return f"the scene is too long: the compiled picture description is {len(image_prompt(sc))} characters, the limit is {scene_cap}; rewrite every field as one short phrase"
         if not _s(o, "caption") or len(o["caption"]) > 160: return "caption needed, at most 160 characters"
         if motion and (not _s(o, "motion") or len(o["motion"]) > 300): return "motion needed, at most 300 characters"
@@ -706,7 +709,16 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
     for k, sh in enumerate(an["shot_list"][:n], 1):
         t_shot = time.time()
         ids = [i for i in sh.get("characters", []) if i in names]
-        for pass_ in (1, 2):                                           # a second pass only when the scene shows a cast member the shot did not list: they come with their description and reference, or the picture model invents them
+        limit = filmset.max_in_shot(cfg) if fs else None             # a keyframe holds only so many subjects: the script keeps to it here, never truncated later behind its back (the dropped ones were invented from the words, a different creature every shot)
+        if limit and len(ids) > limit:
+            if log: log(f"  shot {k}: the plan lists {len(ids)} characters but a shot holds {limit}: keeping {', '.join(names[i] for i in ids[:limit])}, leaving out {', '.join(names[i] for i in ids[limit:])}")
+            ids = ids[:limit]
+        pl = next((x for x in (an.get("places") or []) if x["id"] == sh.get("place")), None) if fs else None      # the place the PLANNER gave this shot: the writer used to be blind to it
+        def place_msg(text, pl=pl):
+            bad = filmset.place_clash(an["places"], pl["id"], text) if pl else []
+            return filmset.PLACE_NOTE.format(place=pl["name"], other=" and ".join(bad)) if bad else None
+        omit = []                                                    # characters the scene named that do not fit: the writer is asked once to leave them out
+        for pass_ in (1, 2, 3):                                        # pass 1 writes the shot; pass 2 only when the scene named someone who must be added or left out; pass 3 only when the writer STILL named someone left out (measured 2026-11-29: one re-ask was ignored in 2 of 5)                                           # a second pass only when the scene shows a cast member the shot did not list: they come with their description and reference, or the picture model invents them
             order, labels = select_refs(cast, ids, k, max_refs)       # the photos of the people in THIS picture: as few as cover them
             cap_chars = cfg["limits"]["image_prompt_chars"]; clause_len = len(cfg["policy"].get("image_text", "")); clause_ref = ref_clause(cast, ids) if labels else ""
             order, clause_ref = with_set(order, clause_ref, set_no, max_refs)                  # a fixed set: the room is one more reference
@@ -723,15 +735,23 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             who = (f"Characters in this shot: {', '.join(names[i] for i in ids)}. Their looks are added to the picture description automatically, so refer to them by name only and say what each one does, where they stand and which way they face (keep their places consistent with the previous shot); never describe their faces or clothes again. " if ids
                    else ("No character is visible in this shot. " if cast else ""))
             o = llm.ask_json(cfg["llm"], "You are the director writing the full specification of ONE shot of a narrated picture set.",
-                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{filmset.ACTION_RULE if fs else ''}{FIXED_PLACE if set_no else ''}{start_note}"
+                f"{ctx}\nShots so far:\n{prev}\n\nNow shot {k} of {n}: topic \"{sh['topic']}\", purpose: {sh['purpose']}\n{who}{filmset.ACTION_RULE if fs else ''}{filmset.SCENE_LIMIT.format(n=limit) if limit else ''}{filmset.SCENE_PLACE.format(place=pl['name'], plate=(pl.get('plate') or pl['name']).rstrip('. ') + '.') if pl else ''}{filmset.OMIT_NOTE.format(names=', '.join(names[i] for i in omit), n=limit) if omit else ''}{FIXED_PLACE if set_no else ''}{start_note}"
                 f"" + ((f"The narration is spoken by {voice} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if not narrators else
                     f"The narration is spoken by {narrators[0]['label']} and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. " if len(narrators) == 1 else
                     f"The narration is spoken by {' and '.join(x['label'] + ' (' + x['id'] + ')' for x in narrators)}, taking turns, and continues the {'story' if story else 'explanation'} from the earlier shots without repeating their openings. ") if narrated else "")
-                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None))
-            extra = mentioned(cast, ids, o["scene"]["subject"]) if pass_ == 1 else []
+                + fmt.replace("{budget}", str(budget)).replace("{scene_cap}", str(scene_cap_k)).replace("{field_limits}", lim_txt), temperature=0.5, max_tokens=2500, check=_shot_check(budget, None, is_video, narrated, speakers, about_on, [x.get("speaker") for x in out][-2:], [x.get("narration") for x in out if x.get("narration")] if narrated else None, place_msg if pl else None))
+            extra = mentioned(cast, ids, o["scene"]["subject"]) if (pass_ == 1 or (omit and pass_ < 3)) else []
             if not extra: break
-            ids = ids + extra
-            if log: log(f"  shot {k}: the scene also shows {', '.join(names[i] for i in extra)}: written again with them in the shot")
+            fit = extra[:max(0, limit - len(ids))] if limit else extra
+            omit = [i for i in extra if i not in fit]
+            ids = ids + fit
+            if log: log(f"  shot {k}: the scene also shows {', '.join(names[i] for i in extra)}: written again " + ((f"with {', '.join(names[i] for i in fit)} in the shot" if fit else "") + (f"{' and ' if fit else ''}without {', '.join(names[i] for i in omit)} (a shot holds {limit})" if omit else "") if fit or omit else "with them in the shot"))
+        if pl and log:                                               # the writer was asked once; a scene that still names another place is drawn with that place in its words: say so
+            other = filmset.place_clash(an["places"], pl["id"], o["scene"]["subject"])
+            if other: log(f"  shot {k}: STILL names {' and '.join(other)}, but the shot is at {pl['name']}: the model may draw that place instead of the plate")
+        if omit and log:                                             # asked once and never failed over (a formatting limit must not kill a job): but a character still named without a picture is invented from the words, so say so
+            still = mentioned(cast, ids, o["scene"]["subject"])
+            if still: log(f"  shot {k}: STILL names {', '.join(names[i] for i in still)}, who is not in the shot (a shot holds {limit}): they will be drawn from the words")
         view = (str(o.get("view") or "").strip().lower() if views_on else ""); view = view if view in VIEWS else ("front" if views_on else "")
         if view not in ("", "front") and any(by_id[i].get("portrait") for i in ids):       # a reference carries its own camera angle: a rear / side / aerial shot is drawn from the scene and the words, without the portrait (a user's photos stay)
             gated = [dict(c, photo=False) if c.get("portrait") else c for c in cast]
@@ -749,7 +769,7 @@ def shots(cfg, caps, req, p, an, dec, res, n, sat, log=None, feed=None, set_no=N
             if log and composed["fixed"]: log(f"  shot {k}: the people's and the user's words alone were too long and were rewritten shorter")
         if not composed and clause_ref and set_no: composed = {"prompt": image_prompt(o["scene"]) + " " + clause_ref, "dropped": []}      # a picture without people still names the room reference
         out.append({"topic": sh["topic"], "purpose": sh["purpose"], **{k2: o[k2] for k2 in ("rules_applied", "scene", "caption", "motion", "narration") + (("about",) if about_on else ()) + (("speaker", "emotion") if len(narrators) >= 2 else ()) if k2 in o},
-                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"film": filmset.shot_spec(sh, ids, o["scene"]["subject"])} if fs else {}),
+                    **({"characters": ids, "cast_line": line} if cast else {}), **({"refs": order} if order else {}), **({"film": filmset.shot_spec(sh, ids, o["scene"]["subject"], filmset.max_in_shot(cfg))} if fs else {}),
                     **({"expect": {**picture_expect(by_id, ids, o["scene"]["setting"]), **({"facing": facing} if facing else {})}} if order and not fs and (cfg.get("pipeline") or {}).get("picture_check", True) else {}), **({"view": view} if views_on else {}), **({"prompt": composed["prompt"], **({"style": composed["style"]} if "style" in composed else {}), "dropped": composed["dropped"]} if composed else {}), "fit": info.get("method", "none"), **({"scene_raw": raw} if o["scene"] != raw else {})})
         out[-1]["secs"] = round(time.time() - t_shot, 1); progress.update(shots_done=k, shots_total=n)
         if feed: feed(("shot", {"topic": out[-1]["topic"], "caption": out[-1]["caption"], "image_prompt": out[-1].get("prompt") or image_prompt(out[-1]["scene"], out[-1].get("cast_line", "")), **({"style": out[-1]["style"]} if "style" in out[-1] else {}), **({"refs": out[-1]["refs"]} if out[-1].get("refs") else {}), **({"film": out[-1]["film"]} if out[-1].get("film") else {}), **({"expect": out[-1]["expect"]} if out[-1].get("expect") else {})}))          # the picture can be drawn now

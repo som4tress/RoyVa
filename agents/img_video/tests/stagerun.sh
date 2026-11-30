@@ -4,6 +4,7 @@
 #   STOP=direct  (default) plan + research + director. No GPU at all beyond the local vision model for a photo.
 #   STOP=images  also makes the assets and the keyframes.
 #   N=2          runs per shape.
+#   SHAPES="sherlock panchatantra"   only these shapes (default: all). Any [section] key can be overridden for one run with IMG_VIDEO_<SECTION>_<KEY>, e.g. IMG_VIDEO_EDIT_MAX_IN_SHOT=3.
 set -u
 cd "$HOME/RoyVa" || exit 1
 . scripts/env.sh >/dev/null 2>&1
@@ -17,6 +18,7 @@ LEO_REF=$HOME/RoyVa/agents/img_video/jobs/20261128-104110-a-30-second-video-of-m
 JOBS=""
 one() {                                     # one(label, query, [ref], [who])
   local label=$1 q=$2 ref=${3:-} who=${4:-} n=$5
+  [ -n "${SHAPES:-}" ] && case " $SHAPES " in *" $label "*) ;; *) return 0;; esac      # SHAPES="sherlock panchatantra" runs only those
   echo "=== $label $n  $(date +%H:%M:%S) ==="
   if [ -n "$ref" ]; then
     python3 -m img_video run "$q" --video --aspect 16:9 --seconds 30 --stop-after "$STOP" --reference "$ref|$who" > "$OUT/sc_${label}_$n.log" 2>&1

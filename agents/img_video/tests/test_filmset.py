@@ -200,7 +200,7 @@ class TheDirectorPlansTheAssets(unittest.TestCase):
         self.assertEqual([x["film"]["framing"] for x in it["items"]], ["wide", "close"])
         self.assertEqual([x["film"]["place"] for x in it["items"]], ["track", "track"])
         self.assertEqual([x["film"]["who"] for x in it["items"]], [["hus", "pal"], ["hus"]])
-        self.assertEqual(it["items"][0]["film"]["action"], ACTION)                             # the scene's subject is the action; the place and the clothes come from the pictures
+        self.assertEqual(it["items"][0]["film"]["action"], ACTION.rstrip(".") + ".")                             # the scene's subject is the action; the place and the clothes come from the pictures
 
     def test_a_photographed_character_carries_their_photo_and_what_the_request_adds_a_drawn_one_carries_their_look(self):
         _, it, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"], ["hus"]])
@@ -677,8 +677,16 @@ class TheBestCandidate(unittest.TestCase):
         two_nits = json.dumps({"same": {"Husband": True, "Pal": True}, "strangers": 0, "place_ok": False, "cut_off": True})
         run_pictures(job, checks=[one_wrong, two_nits])
         rep = job.read("verify.json")["1"]
-        self.assertEqual(rep[-1]["attempt"], 2); self.assertEqual(len(rep[-1]["problems"]), 2)      # two problems kept over one, because the one was "not the same subject"
+        self.assertEqual(rep[-1]["attempt"], 2); self.assertEqual(rep[-1]["problems"], [filmset.CUT_OFF]); self.assertEqual(rep[-1]["notes"], [filmset.PLACE_BAD])      # the nit is kept over the identity problem; the place verdict is a NOTE, not a problem
         self.assertEqual(rep[0]["problems"], ["Husband does not match their reference"])
+
+    def test_a_place_mismatch_alone_is_advisory_it_is_noted_in_the_log_and_never_retried(self):
+        job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])
+        only_place = json.dumps({"same": {"Husband": True, "Pal": True}, "strangers": 0, "place_ok": False, "cut_off": False})
+        run_pictures(job, checks=[only_place])
+        rep = job.read("verify.json")["1"]
+        self.assertEqual(len(rep), 1); self.assertTrue(rep[0]["ok"]); self.assertEqual(rep[0]["problems"], []); self.assertEqual(rep[0]["notes"], [filmset.PLACE_BAD])
+        self.assertIn("the place check says the frame does not match its plate (advisory", (job.dir / "log.txt").read_text())
 
     def test_every_candidate_keeps_its_own_check_sheet_instead_of_overwriting_the_last(self):
         job, _, _ = run_director([PHOTO_CHAR, DRAWN_CHAR], [["hus", "pal"]])

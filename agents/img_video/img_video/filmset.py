@@ -33,17 +33,24 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import comfy, llm, progress
+from . import comfy, compose, llm, progress
 from .guard import cut
 from .jobs import fingerprint
 
 FRAMINGS = ("wide", "medium", "close")
-MAX_IN_SHOT = 2          # Picture 1 is the plate, so two characters fill the three slots the edit model is given
-PROMPT_CEILING = 1800                                                            # the picture cap is 5000 and prompts of ~2000 ran clean on the box all day;
-                                                                                 # 1000 was left over from the old box limit and squeezed out what a subject IS
-PLATE_CHARS, ACTION_CHARS, LOOK_CHARS, APPEARANCE_CHARS, ADD_CHARS, NAME_CHARS = 500, 150, 70, 320, 160, 24
+MAX_IN_SHOT = 2          # Picture 1 is the plate, so two characters fill the three slots of the stock edit node: a fixed limit, not a setting
+PROMPT_CEILING = 2500                                                            # the picture cap is 5000 and prompts of ~2000 ran clean on the box all day;
+                                                                                 # 1000 was left over from the old box limit and squeezed out what a subject IS; the action limit went 150 -> 500 on 2026-11-29 (a cut mid-sentence), so the ceiling the test checks went 1800 -> 2500
+PLATE_CHARS, ACTION_CHARS, LOOK_CHARS, APPEARANCE_CHARS, ADD_CHARS, NAME_CHARS = 900, 500, 200, 480, 160, 24      # 2026-11-29: plate 500 -> 900, action 150 -> 500 (800 would take a typical character share of the prompt from 21% to 17%; the owner saw the pose break at 7%), look 70 -> 200, appearance 320 -> 480 (all sized when the prompt cap was 500; it is 5000)
 # Room for the plate's 40-70 words, a sentence of action, the style's look, a character's fixed appearance (director.CHAR_CAP_MAX), what the request adds to a photographed person, and a name.
 # Sized together so the longest prompt built here - the compose prompt, which repeats every name twice - is exactly at the ceiling when every one of them is full. test_filmset checks that.
+
+
+
+
+def max_in_shot(cfg):
+    """Subjects one keyframe may hold: MAX_IN_SHOT. Kept as a function so the director and the keyframe loop ask one place; `[edit] max_in_shot` is NOT read any more (a value above 2 would need a node with more than three picture slots, which this box does not have)."""
+    return MAX_IN_SHOT
 
 
 def on(cfg, req):
@@ -61,6 +68,17 @@ PLACES_CLAUSE = (", \"places\" (every place these shots happen in, as few as the
 
 SHOT_PLACE = ("Every shot_list entry also has \"place\" (one of the place ids) and \"framing\" (\"wide\", \"medium\" or \"close\"). Keep the SAME place for several shots in a row and change place only when the piece "
               "really moves on: the variety comes from the framing and from where the characters are in the place. Most shots are medium or close, because a subject smaller than a thumbnail cannot be drawn well. ")
+
+SHOT_LIMIT = ("A shot holds at most {n} characters in all: list no more than {n} in \"characters\", and when the story has more characters give each shot to the ones it is about and keep the others out of it. ")
+SCENE_LIMIT = ("This shot holds at most {n} characters, so the scene shows only the characters listed here and never names, mentions or hints at any other character. ")
+SCENE_PLACE = ("This shot happens in {place}, which looks like this: {plate} The picture of that place is supplied: the scene says only what the characters do there. "
+               "It never names, describes or moves them to any other place (no bridge, hall, room, tower or landscape of your own). ")
+PLACE_NOTE = "This shot happens in {place}, but your scene names {other}: write it again so that the characters only do something in {place}, without naming {other}. "
+# Measured 2026-11-29 on job 20261129-153853 (Leo and Harry at Hogwarts): all 7 actions said "the stone viaduct bridge" because the research text named it, while the planner had put the shots at the entrance hall,
+# the great hall exterior, the greenhouse and the astronomy tower. The writer was never told the shot's place. The prompt then said "keep the place of Picture 1 exactly as it is" AND "Leo trots on the stone viaduct
+# bridge"; the model took the words and drew a wooden bridge over a lake: 4 of 7 keyframes shipped "the place does not match its plate", 485 of 602 s of keyframe render time went on candidates that could not pass.
+OMIT_NOTE = "Your last answer named {names}, who are NOT in this shot (a shot holds at most {n} characters): write it again without them. "
+
 
 ACTION_RULE = ("The scene's subject is this moment's ACTION only: what the characters are doing, where they stand and which way they face. Never how they look (clothes, coat, paint, markings) and never the place - the picture is composed from "
                "their own pictures and from a picture of the place, so describing either one again overrides it. "
@@ -93,10 +111,37 @@ def norm_places(an, n):
     return an
 
 
-def shot_spec(sh, ids, action):
+def place_clash(places, place_id, text):
+    """The names of OTHER places the text refers to: a place is referred to by the words that tell it from this shot's own place ("great" and "exterior" for "Great Hall Exterior" in a shot at "Hogwarts Entrance Hall";
+    "hall" is shared, so it proves nothing). `places` are the normalised plan places [{id, name, plate}]. Empty when the shot's place is unknown or nothing else is named."""
+    here = next((p for p in places if p["id"] == place_id), None)
+    if not here: return []
+    mine = compose.words(here["name"]) | compose.words(str(here["id"]).replace("_", " ")) | compose.words(here.get("plate") or "")      # what the shot's OWN place is called or described is never a clash ("steps into the hall" at "Moving Staircases", whose plate is a hallway: job 20261129-160618, shot 3)
+    tw = compose.words(text); out = []
+    for p in places:
+        if p["id"] == place_id: continue
+        own = compose.words(p["name"]) - mine
+        if own and own & tw: out.append(p["name"])
+    return out
+
+
+def cut_sentence(text, n):
+    """`text` cut to at most `n` characters at the END OF A SENTENCE, never in the middle of one. The limit used to be 150 characters cut at a word: the action of keyframe 1 of job 20261129-153853 (380 characters)
+    reached the picture model as "...facing slightly toward the camera to" with the next sentence of the prompt glued on, and everything Harry does was gone. 150 dated from the 500-character prompt cap; the cap is 5000.
+    When the first sentence alone is longer than `n` it is cut at a clause or a word and closed with a full stop, so what follows in the prompt never runs on from it."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= n: return t if not t or t[-1] in ".!?" else t + "."
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", t[:n + 1])]
+    if ends and ends[-1] >= n // 3: return t[:ends[-1]].strip()
+    commas = [m.start() for m in re.finditer(r"[,;](?=\s)", t[:n])]
+    c = t[:commas[-1]] if commas and commas[-1] >= n // 2 else cut(t, n)
+    return c.rstrip(" ,;:-") + "."
+
+
+def shot_spec(sh, ids, action, limit=MAX_IN_SHOT):
     """What one shot needs from its assets: the place it is composed on, how much of that place the camera sees, who is in it (at most two) and what they are doing now."""
     return {"place": sh.get("place", ""), "framing": sh.get("framing", "medium") if sh.get("framing") in FRAMINGS else "medium",
-            "who": list(ids)[:MAX_IN_SHOT], "action": cut(" ".join(str(action or "").split()), ACTION_CHARS)}
+            "who": list(ids)[:limit], "action": cut_sentence(action, ACTION_CHARS)}
 
 
 AT_ORDER = {"left": 0, "center": 1, "only": 1, "right": 2}
@@ -477,7 +522,7 @@ def cost(problems):
     return heavy, len(problems)
 
 
-def check_frame(cfg, refs, names, place, png, dst):
+def check_frame(cfg, refs, names, place, png, dst, notes=None):
     """Is this candidate frame usable? Returns the problems found, [] when none. A check that cannot run (ffmpeg, the model, an unreadable answer) never fails a picture: it returns no problems,
     exactly as the measured implementation did - a broken checker must not throw away good frames."""
     ask = CHECK_ASK.format(n=len(refs), names=", ".join(names) or "none", place=place or "the place of the picture above it",
@@ -489,7 +534,7 @@ def check_frame(cfg, refs, names, place, png, dst):
     except Exception: return []                                          # noqa: BLE001
     if not isinstance(o, dict): return []
     bad = []
-    if o.get("place_ok") is False: bad.append(PLACE_BAD)
+    if o.get("place_ok") is False and notes is not None: notes.append(PLACE_BAD)      # ADVISORY, never a problem: the checker is shown the place's NAME, not its plate, so its verdict is partly a guess (the plaza frame that sat in its plate was rejected 6 times), and a retry of the same prompt cannot fix a text conflict. The writer is where the place is reconciled (director._shot_check); this only lands in the log and in verify.json.
     if o.get("cut_off") is True: bad.append(CUT_OFF)
     if o.get("twinned") is True: bad.append(TWINNED)                     # one subject drawn twice: "strangers" cannot see it, because a second copy IS one of the references
     st = o.get("strangers")
@@ -705,7 +750,7 @@ def draw(job, cfg, caps, source, plate_size):
     kept = {"clean": 0, "simplified": 0, "problems": 0}
     for i, x in source.items():
         f = x.get("film") or {}; pid = f.get("place") or (spec["places"][0]["id"] if spec["places"] else "")
-        ids = [w for w in (f.get("who") or []) if w in paths or w in share][:MAX_IN_SHOT]; fr = f.get("framing", "medium")
+        ids = [w for w in (f.get("who") or []) if w in paths or w in share][:max_in_shot(cfg)]; fr = f.get("framing", "medium")
         order = list(pinned.setdefault(frozenset(ids), list(ids)))      # the SLOT order: the edit model lays subjects out in Picture order, so whatever decides this has a say in left and right.
         # The FIRST shot that composed this exact set of subjects fixes the order every later shot of the same set reuses. `ids` itself is the director's own order and is NEVER sorted: it is
         # speaker-first, so a shot about the second subject lists them first, which is why two anchors swapped sides from shot to shot (measured 7 of 7 on job 20261128-211438 - the owner:
@@ -739,12 +784,13 @@ def draw(job, cfg, caps, source, plate_size):
             except comfy.ComfyError as ex:
                 rows.append({"attempt": a_i + 1, "ok": False, "problems": [str(ex)[:120]]}); job.log(f"  keyframe {i}: candidate {a_i + 1} failed ({str(ex)[:80]})"); continue
             render += s; t1 = time.time()
-            bad = check_frame(cfg, refs, [names[w] for w in order], place_name, png, d / f"check{i:02d}_{a_i + 1}.png")      # `refs` is built in slot order, so the names are read in slot order too      # one sheet per CANDIDATE: one per shot overwrote itself and the evidence for every rejected frame was gone
-            rows.append({"attempt": a_i + 1, "ok": not bad, "problems": bad, "check_secs": round(time.time() - t1, 1)})
+            notes = []; bad = check_frame(cfg, refs, [names[w] for w in order], place_name, png, d / f"check{i:02d}_{a_i + 1}.png", notes)      # `refs` is built in slot order, so the names are read in slot order too      # one sheet per CANDIDATE: one per shot overwrote itself and the evidence for every rejected frame was gone
+            rows.append({"attempt": a_i + 1, "ok": not bad, "problems": bad, **({"notes": notes} if notes else {}), "check_secs": round(time.time() - t1, 1)})
             if best is None or cost(bad) < cost(best[1]): best = (png, bad, a_i + 1)
             if not bad: break
         if best is None: raise comfy.ComfyError(f"no candidate of keyframe {i} could be composed")
         png, bad, att = best
+        if any(att == r.get("attempt") and r.get("notes") for r in rows): job.log(f"  keyframe {i}: the place check says the frame does not match its plate (advisory: no retry, see the picture)")
         nc = len(rows); simple = None; tried = False                     # nc is the candidates REALLY rendered: the row repeated for the kept one made the log say "from 6 candidate(s)" of 5 (the shot that went out wrong on 2026-11-28)
         if cost(bad)[0]:                                                 # EVERY candidate has an identity problem (not its reference, or a stranger). Most of those are several subjects confused with
             scan = [c for c in dict.fromkeys(share.get(w, w) for w in ids) if c in used][:1]      # each other, so the last attempt keeps only ONE ASSET (whatever it holds: a shared crop is one picture of several subjects and cannot be split) and asks for a plain action instead of this moment's
@@ -766,7 +812,7 @@ def draw(job, cfg, caps, source, plate_size):
         if simple is not None: png, bad, att = simple, [], rows[-1]["attempt"]
         (job.dir / "images" / f"{i:02d}.png").write_bytes(png)
         if bad or simple is not None:                                    # result.json reads the LAST row: it must be the picture that was kept, and say so when it was published with problems
-            if rows[-1]["attempt"] != att: rows.append({"attempt": att, "ok": not bad, "problems": bad})
+            if rows[-1]["attempt"] != att: rows.append({"attempt": att, "ok": not bad, "problems": bad, **({"notes": r0["notes"]} if (r0 := next((r for r in rows if r.get("attempt") == att and r.get("notes")), None)) else {})})
             rows[-1]["kept"] = True
             if bad: rows[-1]["published_with_problems"] = True           # nothing clean was composed and this went out anyway: visible in verify.json afterwards, not only in the log
         report[str(i)] = rows

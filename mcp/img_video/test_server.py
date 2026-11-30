@@ -83,6 +83,15 @@ class T(unittest.TestCase):
             parts, _ = s.call(bad, "generate_image"); self.assertFalse(parts[0]["ok"] if isinstance(parts[0], dict) else parts["ok"], bad)
         s.close()
 
+    def test_a_video_is_16_9_unless_asked_otherwise_and_pictures_stay_square(self):
+        """cf02fbd changed the schema default on the PICTURE SET tool by mistake and the handler still defaulted to 1:1: a Telegram video came out square (job 20261129-153853)."""
+        s = Server(self.tmp, dry=True)
+        v, _ = s.call({"query": "a dog running"}, "generate_video"); self.assertIn("16:9", v[0]["did"])
+        v, _ = s.call({"query": "a dog running", "aspect": "9:16"}, "generate_video"); self.assertIn("9:16", v[0]["did"])
+        i, _ = s.call({"query": "10 pictures of cats"}, "generate_image_set"); self.assertIn("1:1", i[0]["did"])
+        tools = {t["name"]: t for t in s.rpc("tools/list")["result"]["tools"]}
+        self.assertEqual(tools["generate_video"]["inputSchema"]["properties"]["aspect"]["default"], "16:9"); self.assertEqual(tools["generate_image_set"]["inputSchema"]["properties"]["aspect"]["default"], "1:1"); s.close()
+
     def test_dry_run_does_nothing(self):
         s = Server(self.tmp, dry=True)
         for tool, args in (("generate_image_set", {"query": "10 pictures of cats"}), ("generate_video", {"query": "a dog running"}), ("generate_image", {"prompt": "a cat"})):
