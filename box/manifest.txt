@@ -1,0 +1,65 @@
+[docker images]
+comfyui-local:v0.42.1 1df69a918800
+comfyui-local:v0.42.1-cu130 c470168adc8e
+ghcr.io/ggerganov/llama.cpp:full-cuda 0c79e02dee64
+hello-world:latest d2c94e258dcb
+[running containers]
+comfyui-limited comfyui-local:v0.42.1-cu130
+[comfyui container: command]
+["python","main.py","--listen","0.0.0.0","--port","8188","--base-directory","/data","--extra-model-paths-config","/opt/extra_paths.yaml","--enable-dynamic-vram","--disable-cuda-malloc","--vram-headroom","2","--enable-triton-backend","--use-ck-attention"]
+[comfyui container: mounts]
+~/comfyui/data -> /data (rw)
+/mnt/models -> /data/models (ro)
+
+[comfyui container: environment]
+
+HOME=/data/user
+LANG=C.UTF-8
+LOGNAME=<user>
+PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PIP_NO_CACHE_DIR=1
+PYTHONPATH=/data/pylibs
+PYTHON_SHA256=c2c4321961fab0fb999d66e0cecf521c2ab3994c7992873ea99e306c1094fd5a
+PYTHONUNBUFFERED=1
+PYTHON_VERSION=3.12.15
+TORCHINDUCTOR_CACHE_DIR=/data/user/.cache/torchinductor
+USER=<user>
+[comfyui container: limits]
+memory=25769803776 cpu_shares=256 nano_cpus=8000000000 shm=1073741824 user=1000:1000 restart=unless-stopped
+[comfyui version]
+__version__ = "0.42.1"
+[python packages]
+numpy 2.5.5
+safetensors 0.8.0
+sageattention 1.0.6
+torch 2.10.0+cu130
+transformers 5.20.2
+triton 3.6.0
+[custom nodes in /data/custom_nodes: sha256 (first 16)]
+prompt_length_guard.py 43fb3f9a3b12a68d
+svi_pro_local.py c3095923d6fcda82
+wan_timing_diag.py 5a37fa9cee5255b6
+prompt_length_guard.py.disabled 2c2abbf3fc408355
+[nvidia]
+NVIDIA GeForce RTX 3090, 580.178.04, 24576 MiB
+docker 29.1.3
+kernel 7.0.0-43-generic
+os Ubuntu 26.04.1 LTS
+[~/comfyui (names only, besides data)]
+Dockerfile
+build
+build.log
+build130
+instrument
+qwen-edit-fast-j670shfu
+start-before-memory-fix.sh
+start.sh
+[~/comfyui/data (names only)]
+custom_nodes
+input
+models
+output
+prompt_guard.jsonl
+pylibs
+temp
+user

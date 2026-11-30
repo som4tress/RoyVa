@@ -18,7 +18,7 @@ echo "[docker images]"; docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}
 echo "[running containers]"; docker ps --format '{{.Names}} {{.Image}}'
 echo "[comfyui container: command]"; docker inspect -f '{{json .Config.Cmd}}' comfyui-limited 2>&1 | clean
 echo "[comfyui container: mounts]"; docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}} ({{if .RW}}rw{{else}}ro{{end}}){{"\n"}}{{end}}' comfyui-limited 2>&1 | clean
-echo "[comfyui container: environment (secrets filtered)]"; docker inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' comfyui-limited 2>&1 | grep -viE "token|secret|passw|key" | sort
+echo "[comfyui container: environment]"; docker inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' comfyui-limited 2>&1 | grep -viE "token|secret|passw|key" | sort
 echo "[comfyui container: limits]"; docker inspect -f 'memory={{.HostConfig.Memory}} cpu_shares={{.HostConfig.CpuShares}} nano_cpus={{.HostConfig.NanoCpus}} shm={{.HostConfig.ShmSize}} user={{.Config.User}} restart={{.HostConfig.RestartPolicy.Name}}' comfyui-limited 2>&1
 echo "[comfyui version]"; docker exec comfyui-limited sh -c 'grep -h __version__ /opt/ComfyUI/comfyui_version.py' 2>&1
 echo "[python packages]"; docker exec comfyui-limited sh -c 'pip list 2>/dev/null | grep -iE "^(torch|triton|sageattention|xformers|transformers|numpy|safetensors|accelerate|diffusers) "' 2>&1 | sed 's/  */ /g'
@@ -27,6 +27,8 @@ echo "[nvidia]"; nvidia-smi --query-gpu=name,driver_version,memory.total --forma
 echo "[~/comfyui (names only, besides data)]"; ls -1 "$H/comfyui" | grep -v '^data$'
 echo "[~/comfyui/data (names only)]"; ls -1 "$H/comfyui/data"
 R
+# the repo is public: the box's login name is written as <user>, never as itself
+find "$B" -type f ! -name models.list -exec sed -i "s/$BOX_USER/<user>/g" {} +
 # the custom nodes on the box against the copies tracked in this repo (scripts/remote/comfy-*/): any difference is reported
 NODE_DIFF=0
 while read -r f h; do

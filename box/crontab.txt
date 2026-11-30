@@ -1,0 +1,2 @@
+@reboot tigervncserver -xstartup /usr/bin/gnome-session -localhost no
+15 4 * * * for d in /mnt/models/comfy-gen/output /mnt/models/comfy-gen/input /mnt/models/comfy-gen/temp ~/comfyui/data/output ~/comfyui/data/input ~/comfyui/data/temp; do [ -d $d ] && find $d -type f -mtime +7 -delete; done  # comfy-gen cleanup
